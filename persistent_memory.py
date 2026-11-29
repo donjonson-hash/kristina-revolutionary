@@ -1,6 +1,8 @@
+import os
+import re
 import sqlite3
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional
 import threading
 
@@ -116,6 +118,9 @@ class PersistentMemory:
             )
         """)
         self._migrate_identity(conn)
+        ttl = os.getenv("KRISTINA_MEMORY_TTL_DAYS", "")
+        if str(ttl).isdigit() and int(ttl) > 0:
+            self.purge_older_than(int(ttl))
         
         from intention_cycle import init_tables
         init_tables(conn)
@@ -181,6 +186,165 @@ class PersistentMemory:
         """Idempotent backfill: map every stored session to its person."""
         for row in conn.execute("SELECT DISTINCT session_id FROM messages").fetchall():
             self.resolve_person_id(row[0], conn=conn)
+
+    def _lookup_person_id(self, account) -> Optional[int]:
+        """person_id без автосоздания (для forget/link — не плодим ghost-person)."""
+        if account is None:
+            return None
+        provider, external_id = account
+        conn = self._get_connection()
+        row = conn.execute(
+            "SELECT person_id FROM person_accounts WHERE provider = ? AND external_id = ?",
+            (provider, external_id),
+        ).fetchone()
+        if row is not None:
+            return row[0]
+        row = conn.execute(
+            "SELECT person_id FROM person_accounts WHERE external_id = ? LIMIT 1",
+            (external_id,),
+        ).fetchone()
+        return row[0] if row is not None else None
+
+    @staticmethod
+    def _name_label(intro) -> str:
+        """Имя из самопредставления — ТОЛЬКО имя-кандидат, без содержимого.
+
+        Фолбэк «первые слова» замерен как утечка: тестовые маркеры и текст
+        сообщений попадали в карточки ЗНАКОМЫЕ (2026-11-29).
+        """
+        if not intro:
+            return "незнакомец"
+        words = re.findall(r"[А-ЯЁ][а-яё]{3,}", str(intro)) or re.findall(
+            r"\b[A-Z][a-z]{3,}\b", str(intro)
+        )
+        return words[0] if words else "незнакомец"
+
+    def known_people(self, exclude_session_id: Optional[str], limit: int = 5) -> List[Dict]:
+        """Карточки «кто есть кто»: ДРУГИЕ люди, только имя и дата, без содержимого.
+
+        Фаза 2 (docs/memory-identity.md): Кристина знает, что Иван существует
+        третьим лицом, но не тянет его реплики и темы в чужой диалог.
+        """
+        conn = self._get_connection()
+        my_person = self._lookup_person_id(parse_account(exclude_session_id))
+        rows = conn.execute(
+            """SELECT pa.person_id, pa.external_id,
+                      (SELECT m.content FROM messages m
+                         JOIN session_persons sp ON sp.session_id = m.session_id
+                        WHERE sp.person_id = pa.person_id AND m.role = 'user'
+                        ORDER BY m.id ASC LIMIT 1) AS intro,
+                      (SELECT MIN(m.timestamp) FROM messages m
+                         JOIN session_persons sp ON sp.session_id = m.session_id
+                        WHERE sp.person_id = pa.person_id) AS first_seen
+               FROM person_accounts pa
+              WHERE pa.person_id != COALESCE(?, -1)
+              GROUP BY pa.person_id
+              ORDER BY first_seen DESC LIMIT ?""",
+            (my_person, limit),
+        ).fetchall()
+        return [
+            {"person_id": r[0], "external_id": r[1],
+             "label": self._name_label(r[2]), "first_seen": (r[3] or "")[:10]}
+            for r in rows
+        ]
+
+    def link_accounts(self, session_id: str, target_external_id: str,
+                      confirmed: bool = False) -> Dict:
+        """Ручная линковка аккаунтов одного человека (Фаза 2).
+
+        Только явное действие пользователя: без confirmed=True — предпросмотр
+        без изменений. Автослияние разных людей запрещено (docs/memory-identity.md).
+        """
+        account = parse_account(session_id)
+        source = self._lookup_person_id(account)
+        if source is None:
+            return {"status": "unknown_identity"}
+        conn = self._get_connection()
+        target = conn.execute(
+            "SELECT person_id FROM person_accounts WHERE external_id = ? LIMIT 1",
+            (str(target_external_id),),
+        ).fetchone()
+        if target is None:
+            return {"status": "target_not_found"}
+        if target[0] == source:
+            return {"status": "already_linked", "person_id": source}
+        if not confirmed:
+            return {"status": "preview", "source_person_id": source,
+                    "target_person_id": target[0]}
+        with conn:
+            conn.execute("UPDATE person_accounts SET person_id = ? WHERE person_id = ?",
+                         (source, target[0]))
+            conn.execute("UPDATE session_persons SET person_id = ? WHERE person_id = ?",
+                         (source, target[0]))
+            conn.execute("DELETE FROM persons WHERE person_id = ?", (target[0],))
+        return {"status": "linked", "person_id": source, "merged_person_id": target[0]}
+
+    def _purge_matching(self, conn, table: str, values: List[str]) -> int:
+        """DELETE по session_id/user_id/chat_id с проверкой колонок (PRAGMA)."""
+        if not values:
+            return 0
+        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+        marks = ",".join("?" * len(values))
+        deleted = 0
+        for key in ("session_id", "user_id", "chat_id"):
+            if key in cols:
+                deleted += conn.execute(
+                    f"DELETE FROM {table} WHERE {key} IN ({marks})", tuple(values)
+                ).rowcount
+        return deleted
+
+    def forget_person(self, session_id: str, confirmed: bool = False) -> Dict:
+        """«Забудь меня»: полное удаление данных человека (Фаза 3).
+
+        Сообщения, интересы, диалоговое состояние, намерения, проактив,
+        учётные записи и сам person. Без confirmed=True — предпросмотр.
+        """
+        account = parse_account(session_id)
+        person_id = self._lookup_person_id(account)
+        if person_id is None:
+            return {"status": "unknown_identity"}
+        conn = self._get_connection()
+        ext_ids = [r[0] for r in conn.execute(
+            "SELECT external_id FROM person_accounts WHERE person_id = ?", (person_id,))]
+        sessions = [r[0] for r in conn.execute(
+            "SELECT session_id FROM session_persons WHERE person_id = ?", (person_id,))]
+        chat_ids = []
+        for s in sessions:
+            try:
+                parts = json.loads(s)
+                if isinstance(parts, list) and len(parts) >= 2:
+                    chat_ids.append(str(parts[1]))
+            except (ValueError, TypeError):
+                pass
+        values = list(dict.fromkeys(ext_ids + sessions + chat_ids))
+        if not confirmed:
+            return {"status": "preview", "person_id": person_id,
+                    "accounts": ext_ids, "sessions": len(sessions)}
+        deleted = {}
+        with conn:
+            for table in ("messages", "cognitive_interests", "sessions",
+                          "dialogue_states", "dialogue_events",
+                          "dialogue_proactive_claims", "agent_intentions",
+                          "telegram_user_preferences", "telegram_session_preferences",
+                          "telegram_private_chats"):
+                deleted[table] = self._purge_matching(conn, table, values)
+            deleted["session_persons"] = conn.execute(
+                "DELETE FROM session_persons WHERE person_id = ?", (person_id,)).rowcount
+            deleted["person_accounts"] = conn.execute(
+                "DELETE FROM person_accounts WHERE person_id = ?", (person_id,)).rowcount
+            deleted["persons"] = conn.execute(
+                "DELETE FROM persons WHERE person_id = ?", (person_id,)).rowcount
+        return {"status": "forgotten", "person_id": person_id, "deleted": deleted}
+
+    def purge_older_than(self, days: int) -> Dict:
+        """TTL: сообщения и интересы старше N дней удаляются (Фаза 3)."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        conn = self._get_connection()
+        with conn:
+            n_msg = conn.execute("DELETE FROM messages WHERE timestamp < ?", (cutoff,)).rowcount
+            n_int = conn.execute(
+                "DELETE FROM cognitive_interests WHERE updated_at < ?", (cutoff,)).rowcount
+        return {"cutoff": cutoff, "messages": n_msg, "interests": n_int}
 
     def save_message(self, session_id: str, role: str, content: str, 
                      speaker: str = None, channel: str = 'unknown'):

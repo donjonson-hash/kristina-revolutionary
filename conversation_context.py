@@ -98,6 +98,25 @@ def format_shared_memory(shared: Optional[Dict], max_chars: int = 3500) -> str:
     return "\n".join(headers + all_lines)
 
 
+def format_known_people(people: Optional[list], max_chars: int = 400) -> str:
+    """Карточки «кто есть кто»: только имена третьих лиц, без содержимого.
+
+    Фаза 2 (docs/memory-identity.md): бот знает, что другие люди существуют,
+    но их реплики и темы в чужой диалог не тянутся.
+    """
+    if not people:
+        return ""
+    lines = [
+        f"— {p.get('label')} (переписывались с {p.get('first_seen') or '?'})"
+        for p in people
+    ]
+    text = "\n".join(lines)[:max_chars]
+    return (
+        "\n\nЗНАКОМЫЕ (другие люди из твоих переписок — третьи лица, не путай "
+        "их с текущим собеседником и не приписывай собеседнику их слова):\n" + text
+    )
+
+
 def extract_name_candidates(text: str, limit: int = 3) -> list:
     """Capitalized word candidates (likely person names) from user input.
 

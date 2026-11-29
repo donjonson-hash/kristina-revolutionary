@@ -254,6 +254,54 @@ async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🧹 История очищена!")
 
 
+async def link_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Ручная линковка аккаунтов одного человека: /link <id> [confirm]."""
+    session_id = conversation_session_id(telegram_conversation(update))
+    args = context.args or []
+    if not args:
+        await update.message.reply_text(
+            "Использование: /link <id аккаунта> [confirm]\n"
+            "Без confirm — предпросмотр, ничего не меняется."
+        )
+        return
+    confirmed = len(args) > 1 and args[1].lower() in ("confirm", "подтверждаю")
+    async with router.session_lock(session_id):
+        result = router.memory.link_accounts(session_id, args[0], confirmed=confirmed)
+    status = result.get("status")
+    if status == "preview":
+        await update.message.reply_text(
+            f"🔗 Связать person {result['target_person_id']} с твоим "
+            f"(person {result['source_person_id']})? Это объединит память "
+            f"двух аккаунтов одного человека. Подтверди: "
+            f"/link {args[0]} confirm"
+        )
+    elif status == "linked":
+        await update.message.reply_text("✅ Аккаунты связаны: память объединена.")
+    elif status == "already_linked":
+        await update.message.reply_text("Эти аккаунты уже связаны.")
+    else:
+        await update.message.reply_text("Аккаунт с таким id не найден.")
+
+
+async def forget_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """«Забудь меня»: /forgetme [confirm] — полное удаление данных person."""
+    session_id = conversation_session_id(telegram_conversation(update))
+    confirmed = bool(context.args) and context.args[0].lower() in ("confirm", "подтверждаю")
+    async with router.session_lock(session_id):
+        result = router.memory.forget_person(session_id, confirmed=confirmed)
+    status = result.get("status")
+    if status == "preview":
+        await update.message.reply_text(
+            f"⚠️ Это удалит ВСЕ твои данные (аккаунтов: {len(result.get('accounts', []))}, "
+            f"чатов: {result.get('sessions', 0)}) — сообщения, интересы, память. "
+            f"Безвозвратно. Подтверди: /forgetme confirm"
+        )
+    elif status == "forgotten":
+        await update.message.reply_text("🗑 Данные удалены. Спасибо, что был с нами.")
+    else:
+        await update.message.reply_text("Для этого чата данных не найдено.")
+
+
 async def research_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Show persisted evidence/status without invoking a model or advancing work."""
     session_id = conversation_session_id(telegram_conversation(update))
@@ -823,6 +871,8 @@ def main():
     application.add_handler(CommandHandler("agent", agent_command))
     application.add_handler(CommandHandler("tts", tts_command))
     application.add_handler(CommandHandler("clear", clear_command))
+    application.add_handler(CommandHandler("link", link_command))
+    application.add_handler(CommandHandler("forgetme", forget_command))
     application.add_handler(CommandHandler("trends", trends_command))
     application.add_handler(CommandHandler("research", research_command))
     application.add_handler(CommandHandler("shadow", shadow_command))
