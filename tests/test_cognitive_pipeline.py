@@ -80,18 +80,20 @@ async def test_followup_after_restart_uses_interest_outside_recent_history(pipel
         reopened.close()
 
 
-@pytest.mark.parametrize("other", [conversation(2, 2), conversation(1, -100), conversation(1, 1, "web")])
-async def test_interest_enters_another_conversation_only_as_shared_memory(pipeline, other):
+@pytest.mark.parametrize("other,shared", [(conversation(2, 2), False),
+                                             (conversation(1, -100), True),
+                                             (conversation(1, 1, "web"), True)])
+async def test_interest_enters_another_conversation_only_as_shared_memory(pipeline, other, shared):
     p = pipeline
     await p.router.process(SOURCE, conversation())
     p.appraisal.return_value = None
     await p.router.process("Привет", other)
     prompt = p.generate.call_args.kwargs["prompt"]
     history = prompt[prompt.index("ИСТОРИЯ:"):prompt.index("КОНЕЦ ИСТОРИИ")]
-    # Shared-memory policy: the interpretation is the character's real memory...
-    assert INTEREST.reflection in prompt
-    # ...but the conversation's own ИСТОРИЯ and appraisal interest stay per-session.
+    # Никогда не как ИСТОРИЯ текущего разговора...
     assert INTEREST.reflection not in history
+    # ...а как ОБЩАЯ ПАМЯТЬ — только для того же person (policy 2026-11-29)
+    assert (INTEREST.reflection in prompt) is shared
     assert p.appraisal.call_args.args[2] is None
 
 

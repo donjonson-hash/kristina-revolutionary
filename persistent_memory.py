@@ -6,6 +6,28 @@ import threading
 
 DB_PATH = "kristina_memory.db"
 
+
+def parse_account(session_id) -> Optional[tuple]:
+    """Identity key for a stored session: (provider, external_id) or None.
+
+    Session ids are JSON [channel, chat_id, user_id] — the USER id (slot 2)
+    is the account key, so one person's dm, group threads and legacy
+    ``user_<id>`` web sessions resolve to the same identity. Legacy ids give
+    (web, <id>). Unparseable or anonymous sessions return None and never
+    enter person-scoped memory.
+    """
+    if not session_id:
+        return None
+    try:
+        parts = json.loads(session_id)
+        if isinstance(parts, list) and len(parts) >= 3 and str(parts[2] or ""):
+            return (str(parts[0] or "web"), str(parts[2]))
+    except (ValueError, TypeError):
+        pass
+    if isinstance(session_id, str) and session_id.startswith("user_") and len(session_id) > 5:
+        return ("web", session_id[5:])
+    return None
+
 class PersistentMemory:
     """SQLite-хранилище диалогов (синхронная версия)"""
     
@@ -65,6 +87,35 @@ class PersistentMemory:
 
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_session ON messages(session_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_timestamp ON messages(timestamp)")
+
+        # Идентичность: person = человек, account = его канал (tg id / web id).
+        # Схема и правила: docs/memory-identity.md
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS persons (
+                person_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                display_name TEXT,
+                created_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS person_accounts (
+                provider TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                person_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (provider, external_id)
+            )
+        """)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_person_accounts_person ON person_accounts(person_id)"
+        )
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS session_persons (
+                session_id TEXT PRIMARY KEY,
+                person_id INTEGER NOT NULL
+            )
+        """)
+        self._migrate_identity(conn)
         
         from intention_cycle import init_tables
         init_tables(conn)
@@ -76,6 +127,61 @@ class PersistentMemory:
         conn.close()
         print(f"✅ База данных готова: {self.db_path}")
     
+    def resolve_person_id(self, session_id: str, conn=None) -> Optional[int]:
+        """person_id for a session; auto-registers new accounts (idempotent).
+
+        One person, one memory scoped to identity: the same numeric external
+        id across providers (legacy web user_<id> + telegram) maps to ONE
+        person; different telegram ids are different people (measured
+        2026-11-29: two accounts shared one memory block and their names and
+        topics merged — the «Крис/Иван» incident).
+        """
+        account = parse_account(session_id)
+        if account is None:
+            return None
+        provider, external_id = account
+        own = conn if conn is not None else self._get_connection()
+        row = own.execute(
+            "SELECT person_id FROM person_accounts WHERE provider = ? AND external_id = ?",
+            (provider, external_id),
+        ).fetchone()
+        if row is not None:
+            person_id = row[0]
+        else:
+            linked = own.execute(
+                "SELECT person_id FROM person_accounts WHERE external_id = ? LIMIT 1",
+                (external_id,),
+            ).fetchone()
+            if linked is not None:
+                person_id = linked[0]
+            else:
+                created = own.execute(
+                    "INSERT INTO persons (created_at) VALUES (?)",
+                    (datetime.now(timezone.utc).isoformat(),),
+                )
+                person_id = created.lastrowid
+            own.execute(
+                "INSERT OR IGNORE INTO person_accounts"
+                " (provider, external_id, person_id, created_at) VALUES (?, ?, ?, ?)",
+                (provider, external_id, person_id, datetime.now(timezone.utc).isoformat()),
+            )
+        own.execute(
+            "INSERT OR IGNORE INTO session_persons (session_id, person_id) VALUES (?, ?)",
+            (session_id, person_id),
+        )
+        if conn is None:
+            # standalone-вызов: sqlite3 молча открывает транзакцию на INSERT,
+            # и незакоммиченная она ломает последующий BEGIN IMMEDIATE в
+            # save_exchange (measured: 63 теста падали на «cannot start a
+            # transaction within a transaction»)
+            own.commit()
+        return person_id
+
+    def _migrate_identity(self, conn) -> None:
+        """Idempotent backfill: map every stored session to its person."""
+        for row in conn.execute("SELECT DISTINCT session_id FROM messages").fetchall():
+            self.resolve_person_id(row[0], conn=conn)
+
     def save_message(self, session_id: str, role: str, content: str, 
                      speaker: str = None, channel: str = 'unknown'):
         """Сохранить сообщение"""
@@ -87,6 +193,7 @@ class PersistentMemory:
                VALUES (?, ?, ?, ?, ?, ?)""",
             (session_id, role, content, speaker, channel, datetime.now().isoformat())
         )
+        self.resolve_person_id(session_id, conn=conn)
         conn.commit()
     
     def get_recent_messages(self, session_id: str, limit: int = 10) -> List[Dict]:
@@ -123,6 +230,7 @@ class PersistentMemory:
             previous = _get_exchange(conn, session_id, event_id, user_input)
             if previous is not None:
                 return previous
+            self.resolve_person_id(session_id, conn=conn)
             if appraisal is not None:
                 from dataclasses import asdict
                 from cognitive_appraisal import Appraisal
@@ -233,27 +341,30 @@ class PersistentMemory:
                            interest_limit: int = 5,
                            chat_limit: int = 4,
                            anchor_limit: int = 2) -> Dict:
-        """Cross-chat memory: recent messages and interests from OTHER conversations.
+        """Cross-chat memory of the SAME person: their other conversations.
 
-        One person, one memory: what happened in other chats is the same
-        character's real experience here. Each other chat also contributes its
-        FIRST exchange as a pinned anchor — that is where people introduce
-        themselves ("Иван из Томска на связи"), and the name must survive the
-        sliding recent window (measured failure 2026-11-26: the introduction
-        evicted by newer food talk, the contact denied). Anchors carry
-        ``anchor: True`` and are formatted separately. Anonymous callers (no
-        session) get nothing. Legacy user_* sessions carry ambiguous identity
-        and stay out (see
-        test_legacy_unscoped_history_is_preserved_but_not_injected).
+        One person, one memory — scoped to person identity (measured
+        2026-11-29: two different telegram accounts shared one memory block
+        and their names/topics merged — the «Крис/Иван» incident). Only
+        sessions whose account maps to the same person enter; other people
+        are reachable ONLY via search_cross_chat_speakers (СПРАВКА ПАМЯТИ).
+        Each included chat also contributes its FIRST exchange as a pinned
+        anchor — that is where people introduce themselves, and the name
+        must survive the sliding recent window (measured 2026-11-26).
+        Anonymous callers and unparseable identities get nothing.
         """
         if not exclude_session_id:
             return {"messages": [], "interests": []}
         conn = self._get_connection()
+        person_id = self.resolve_person_id(exclude_session_id)
+        if person_id is None:
+            return {"messages": [], "interests": []}
         sessions = [row[0] for row in conn.execute(
-            """SELECT session_id FROM messages
-               WHERE session_id != ? AND session_id LIKE '[%'
-               GROUP BY session_id ORDER BY MAX(id) DESC LIMIT ?""",
-            (exclude_session_id, chat_limit),
+            """SELECT m.session_id FROM messages m
+               JOIN session_persons sp ON sp.session_id = m.session_id
+               WHERE m.session_id != ? AND sp.person_id = ?
+               GROUP BY m.session_id ORDER BY MAX(m.id) DESC LIMIT ?""",
+            (exclude_session_id, person_id, chat_limit),
         ).fetchall()]
         by_id = {}
         for session in sessions:
@@ -266,20 +377,24 @@ class PersistentMemory:
                 item["anchor"] = True
                 by_id[row[0]] = item
         for row in conn.execute(
-            """SELECT id, session_id, role, content, timestamp FROM messages
-               WHERE session_id != ? AND session_id LIKE '[%'
-               ORDER BY id DESC LIMIT ?""",
-            (exclude_session_id, message_limit),
+            """SELECT m.id, m.session_id, m.role, m.content, m.timestamp
+               FROM messages m
+               JOIN session_persons sp ON sp.session_id = m.session_id
+               WHERE m.session_id != ? AND sp.person_id = ?
+               ORDER BY m.id DESC LIMIT ?""",
+            (exclude_session_id, person_id, message_limit),
         ).fetchall():
             item = dict(row)
             item["anchor"] = by_id.get(row[0], {}).get("anchor", False)
             by_id[row[0]] = item
         messages = [by_id[key] for key in sorted(by_id)]
         irows = conn.execute(
-            """SELECT session_id, topic, reflection, updated_at FROM cognitive_interests
-               WHERE session_id != ? AND session_id LIKE '[%'
-               ORDER BY updated_at DESC LIMIT ?""",
-            (exclude_session_id, interest_limit),
+            """SELECT ci.session_id, ci.topic, ci.reflection, ci.updated_at
+               FROM cognitive_interests ci
+               JOIN session_persons sp ON sp.session_id = ci.session_id
+               WHERE ci.session_id != ? AND sp.person_id = ?
+               ORDER BY ci.updated_at DESC LIMIT ?""",
+            (exclude_session_id, person_id, interest_limit),
         ).fetchall()
         return {"messages": messages, "interests": [dict(row) for row in irows]}
 

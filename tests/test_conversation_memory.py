@@ -100,29 +100,37 @@ async def test_full_turn_survives_restart_and_reaches_persona(persona_router, me
         reopened.close()
 
 
-@pytest.mark.parametrize("other", [conversation(2), conversation(1, -100), conversation(2, -100),
-                                       conversation(1, channel="web")])
-async def test_private_history_enters_other_sessions_only_as_shared_memory(persona_router, other):
+@pytest.mark.parametrize("other,shared", [
+    (conversation(2), False),                # другой человек — не делится
+    (conversation(1, -100), True),           # я же в группе — делится
+    (conversation(2, -100), False),          # другой человек в группе — нет
+    (conversation(1, channel="web"), True),  # я же в вебе — делится
+])
+async def test_private_history_enters_other_sessions_only_as_shared_memory(persona_router, other, shared):
     router, generate, _ = persona_router
     await router.process("PRIVATE-MARKER-ONE", conversation(1))
     await router.process("Другой разговор", other)
     prompt = generate.call_args.kwargs["prompt"]
-    # Shared-memory policy: other chats are the character's real memory...
-    assert "PRIVATE-MARKER-ONE" in prompt
-    # ...but never as this conversation's own ИСТОРИЯ.
+    # Никогда не как ИСТОРИЯ текущего разговора...
     history = prompt[prompt.index("ИСТОРИЯ:"):prompt.index("КОНЕЦ ИСТОРИИ")]
     assert "PRIVATE-MARKER-ONE" not in history
+    # ...а как ОБЩАЯ ПАМЯТЬ — только для того же person (policy 2026-11-29)
+    assert ("PRIVATE-MARKER-ONE" in prompt) is shared
     assert router.default_agent.conversation_history == []
 
 
 async def test_group_members_and_other_groups_share_memory_but_not_history(persona_router):
     router, generate, _ = persona_router
     await router.process("GROUP-MARKER-ONE", conversation(1, -100))
-    for other in (conversation(2, -100), conversation(1, -200), conversation(1)):
+    for other, shared in ((conversation(2, -100), False),
+                          (conversation(1, -200), True),
+                          (conversation(1), True)):
         await router.process("Новая тема", other)
         prompt = generate.call_args.kwargs["prompt"]
         history = prompt[prompt.index("ИСТОРИЯ:"):prompt.index("КОНЕЦ ИСТОРИИ")]
         assert "GROUP-MARKER-ONE" not in history
+        # person-скоупинг: только чаты того же человека делятся памятью
+        assert ("GROUP-MARKER-ONE" in prompt) is shared
 
 
 async def test_anonymous_request_cannot_reuse_history(persona_router, memory):
@@ -150,12 +158,17 @@ async def test_mode_switch_preserves_only_own_conversation(persona_router):
     assert advisor.content in generate.call_args.kwargs["prompt"]
 
 
-async def test_legacy_unscoped_history_is_preserved_but_not_injected(persona_router, memory):
-    memory.save_message("user_1", "user", "AMBIGUOUS-LEGACY-MARKER", channel="web")
+async def test_legacy_web_history_joins_same_person_memory(persona_router, memory):
+    """Легаси user_<id> и tg <id> — один человек (docs/memory-identity.md):
+    старая веб-переписка делится памятью, но никогда не как ИСТОРИЯ."""
+    memory.save_message("user_1", "user", "СТАРЫЙ-ВЕБ-МАРКЕР", channel="web")
     router, generate, _ = persona_router
     await router.process("Привет", conversation())
-    assert "AMBIGUOUS-LEGACY-MARKER" not in generate.call_args.kwargs["prompt"]
-    assert memory.get_recent_messages("user_1")[0]["content"] == "AMBIGUOUS-LEGACY-MARKER"
+    prompt = generate.call_args.kwargs["prompt"]
+    history = prompt[prompt.index("ИСТОРИЯ:"):prompt.index("КОНЕЦ ИСТОРИИ")]
+    assert "СТАРЫЙ-ВЕБ-МАРКЕР" not in history
+    assert "СТАРЫЙ-ВЕБ-МАРКЕР" in prompt
+    assert memory.get_recent_messages("user_1")[0]["content"] == "СТАРЫЙ-ВЕБ-МАРКЕР"
 
 
 async def test_bot_mode_selection_is_per_chat_and_user(telegram_bot):
