@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+import agents.kristina_persona as persona
 from agents.router import AgentRouter
 from conversation_context import conversation_session_id
 from persistent_memory import PersistentMemory, parse_account
@@ -125,6 +126,97 @@ def test_incident_kris_ivan_identity_separation(memory):
     # межличностный lookup по имени продолжает работать
     hits = memory.search_cross_chat_speakers("Иван", kris_chat)
     assert any("Иван из Томска" in h["content"] for h in hits)
+
+
+# ─── Фаза 2: карточки «кто есть кто» / линковка ──────────────────
+
+def test_known_people_cards_carry_name_but_no_content(memory):
+    memory.save_exchange(session_for(IVAN), "Иван из Томска на связи", "Иван, добрый день")
+    memory.save_exchange(session_for(IVAN), "И хинкал аварский", "Хинкал я вечно путаю")
+    memory.save_exchange(session_for(KRIS), "Привет", "Здравствуй")
+    cards = memory.known_people(session_for(KRIS))
+    assert len(cards) == 1
+    card = cards[0]
+    assert card["label"] == "Иван"
+    assert card["first_seen"]
+    # содержимое переписок в карточку не попадает
+    assert "хинкал" not in str(card)
+    assert "Томска" not in str(card)
+
+
+def test_link_accounts_preview_is_noop_then_confirm_merges(memory):
+    memory.save_exchange(session_for(KRIS), "Привет", "Здравствуй")
+    memory.save_exchange(session_for(IVAN), "Иван на связи", "Добрый день")
+    preview = memory.link_accounts(session_for(KRIS), str(IVAN))
+    assert preview["status"] == "preview"
+    # предпросмотр ничего не изменил
+    conn = memory._get_connection()
+    assert conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0] == 2
+    result = memory.link_accounts(session_for(KRIS), str(IVAN), confirmed=True)
+    assert result["status"] == "linked"
+    assert conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0] == 1
+    # теперь память Ивана — общая память Криса
+    shared = memory.get_shared_context(session_for(KRIS))
+    joined = " ".join(m["content"] for m in shared["messages"])
+    assert "Иван на связи" in joined
+    # и карточка исчезает — это теперь он сам
+    assert memory.known_people(session_for(KRIS)) == []
+    assert memory.link_accounts(session_for(KRIS), str(IVAN))["status"] == "already_linked"
+
+
+# ─── Фаза 3: «забудь меня» / TTL ─────────────────────────────────
+
+def test_forget_person_preview_then_confirm_erases_everything(memory):
+    memory.save_exchange(session_for(KRIS), "СЕКРЕТ-1", "ответ-1")
+    memory.save_message("user_" + str(KRIS), "user", "СЕКРЕТ-2", channel="web")
+    preview = memory.forget_person(session_for(KRIS))
+    assert preview["status"] == "preview"
+    conn = memory._get_connection()
+    # save_exchange пишет user+assistant (2 строки) + save_message (1)
+    assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 3
+    result = memory.forget_person(session_for(KRIS), confirmed=True)
+    assert result["status"] == "forgotten"
+    assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM person_accounts").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM session_persons").fetchone()[0] == 0
+    assert memory.get_shared_context(session_for(KRIS)) == {"messages": [], "interests": []}
+
+
+def test_purge_older_than_removes_only_expired(memory):
+    memory.save_message(session_for(KRIS), "user", "СТАРОЕ", channel="telegram")
+    conn = memory._get_connection()
+    conn.execute("UPDATE messages SET timestamp = ? WHERE content = ?",
+                 ("2020-01-01T00:00:00+00:00", "СТАРОЕ"))
+    conn.commit()
+    memory.save_message(session_for(KRIS), "user", "СВЕЖЕЕ", channel="telegram")
+    result = memory.purge_older_than(30)
+    assert result["messages"] == 1
+    contents = [r[0] for r in conn.execute("SELECT content FROM messages")]
+    assert contents == ["СВЕЖЕЕ"]
+
+
+async def test_known_people_block_reaches_prompt(monkeypatch, memory):
+    generate = AsyncMock(return_value="Принято.")
+    monkeypatch.setattr(persona, "ai", SimpleNamespace(generate=generate))
+    monkeypatch.setattr(persona, "asyncio", SimpleNamespace(sleep=AsyncMock()))
+    from emotional_core import EmotionalCore
+    from mood_engine import MoodEngine
+    core = EmotionalCore(clock=lambda: datetime(2026, 11, 29, 10, tzinfo=timezone.utc))
+    monkeypatch.setattr(persona, "mood_engine", MoodEngine(core))
+    monkeypatch.setattr(persona, "get_brain_bridge",
+                        lambda: SimpleNamespace(process_signal=AsyncMock(return_value={})))
+    agent = persona.KristinaPersonaAgent()
+    agent.use_brain_integration = True
+    router = AgentRouter(memory=memory)
+    router.register_agent(agent, is_default=True)
+
+    memory.save_exchange(session_for(IVAN), "Иван из Томска на связи", "Иван, добрый день")
+    await router.process("Привет, как погода?", conversation(KRIS))
+    prompt = generate.call_args.kwargs["prompt"]
+    assert "ЗНАКОМЫЕ" in prompt
+    assert "Иван (переписывались" in prompt
+    assert "третьи лица" in prompt
 
 
 async def test_prompt_never_borrows_third_party_identity(monkeypatch, memory):
