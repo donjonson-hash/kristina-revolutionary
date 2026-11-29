@@ -1,8 +1,10 @@
-"""Shared cross-chat memory: one person, one memory across all conversations.
+"""Person-scoped shared memory: one person, one memory.
 
-Policy (2026-11): what happens in other chats is the character's real
-experience and enters the prompt as the ОБЩАЯ ПАМЯТЬ block. The ИСТОРИЯ
-block stays strictly per-conversation.
+Policy (2026-11-29): the ОБЩАЯ ПАМЯТЬ block carries the SAME person's other
+chats (person = numeric account id, see docs/memory-identity.md); other
+people are reachable only via the СПРАВКА ПАМЯТИ lookup. The ИСТОРИЯ block
+stays strictly per-conversation. Previous policy (shared across ALL chats)
+merged two telegram accounts on 2026-11-29 — the «Крис/Иван» incident.
 """
 
 from datetime import datetime, timezone
@@ -60,28 +62,32 @@ def history_section(prompt: str) -> str:
 
 # ─── PersistentMemory.get_shared_context ─────────────────────────
 
-def test_shared_context_excludes_current_session(memory):
-    memory.save_exchange(session_for(1), "Привет", "Здравствуй")
+def test_shared_context_is_person_scoped(memory):
+    """Регресс 2026-11-29: чужой человек не попадает в мою память, а мой
+    другой чат — попадает; текущий чат исключён."""
+    memory.save_exchange(session_for(1, chat=10), "ЛИЧНОЕ-В-ЭТОМ-ЧАТЕ", "ответ-1")
+    memory.save_exchange(session_for(1, chat=20), "ЛИЧНОЕ-В-МОЁМ-ДРУГОМ-ЧАТЕ", "ответ-2")
     memory.save_exchange(session_for(2), "Иван из Томска на связи", "Иван, добрый день")
-    shared = memory.get_shared_context(session_for(1))
+    shared = memory.get_shared_context(session_for(1, chat=10))
     contents = [m["content"] for m in shared["messages"]]
-    assert "Иван из Томска на связи" in contents
-    assert "Привет" not in contents
+    assert "ЛИЧНОЕ-В-МОЁМ-ДРУГОМ-ЧАТЕ" in contents
+    assert "ЛИЧНОЕ-В-ЭТОМ-ЧАТЕ" not in contents
     assert "Здравствуй" not in contents
+    assert "Иван из Томска на связи" not in contents
 
 
 def test_shared_context_includes_interests_from_other_chats(memory):
-    memory.save_exchange(session_for(2), "Иван из Томска на связи", "Иван, добрый день")
+    memory.save_exchange(session_for(2, chat=20), "Дагестан", "Иван, добрый день")
     memory._get_connection().execute(
         """INSERT INTO cognitive_interests
            (session_id, topic, reflection, source_quote, source_message_id, updated_at)
            VALUES (?, ?, ?, ?, ?, ?)""",
-        (session_for(2), "Иван из Томска", "знакомство с братом",
-         "Иван из Томска на связи", 1, "2026-11-25T16:30:00+00:00"),
+        (session_for(2, chat=20), "Дагестан", "знакомство с кухней",
+         "Дагестан", 1, "2026-11-25T16:30:00+00:00"),
     )
     memory._get_connection().commit()
-    shared = memory.get_shared_context(session_for(1))
-    assert shared["interests"][0]["topic"] == "Иван из Томска"
+    shared = memory.get_shared_context(session_for(2))
+    assert shared["interests"][0]["topic"] == "Дагестан"
 
 
 def test_shared_context_empty_without_other_conversations(memory):
@@ -89,13 +95,22 @@ def test_shared_context_empty_without_other_conversations(memory):
     assert memory.get_shared_context(session_for(1)) == {"messages": [], "interests": []}
 
 
-def test_shared_context_skips_legacy_unscoped_sessions(memory):
-    memory.save_message("user_1", "user", "AMBIGUOUS-LEGACY-MARKER", channel="web")
+def test_legacy_web_session_joins_same_person_memory(memory):
+    """Легаси user_<id> и telegram <id> — один человек (одинаковый id)."""
+    memory.save_message("user_1", "user", "МОЁ-СТАРОЕ-ВЕБ-ОБЩЕНИЕ", channel="web")
+    memory.save_exchange(session_for(1), "Привет", "Здравствуй")
+    shared = memory.get_shared_context(session_for(1))
+    contents = [m["content"] for m in shared["messages"]]
+    assert "МОЁ-СТАРОЕ-ВЕБ-ОБЩЕНИЕ" in contents
+
+
+def test_unparseable_sessions_never_shared(memory):
+    memory.save_message("broken-session-xyz", "user", "НЕ-В-ПАМЯТЬ", channel="web")
     memory.save_exchange(session_for(2), "Иван на связи", "Добрый день")
     shared = memory.get_shared_context(session_for(1))
     contents = [m["content"] for m in shared["messages"]]
-    assert "AMBIGUOUS-LEGACY-MARKER" not in contents
-    assert "Иван на связи" in contents
+    assert "НЕ-В-ПАМЯТЬ" not in contents
+    assert "Иван на связи" not in contents  # другой человек
 
 
 def test_anonymous_callers_get_no_shared_memory(memory):
@@ -107,10 +122,10 @@ def test_shared_context_keeps_intro_anchor_beyond_recent_window(memory):
     """Regression (2026-11-26): the name in the first message must survive a
     sliding recent window — newer chatter evicted «Иван из Томска на связи»
     and the contact was denied."""
-    memory.save_exchange(session_for(2), "Иван из Томска на связи", "Иван, добрый день")
+    memory.save_exchange(session_for(2, chat=20), "Иван из Томска на связи", "Иван, добрый день")
     for i in range(20):
-        memory.save_exchange(session_for(2), f"еда-{i}", f"ответ-{i}")
-    shared = memory.get_shared_context(session_for(1), message_limit=12)
+        memory.save_exchange(session_for(2, chat=20), f"еда-{i}", f"ответ-{i}")
+    shared = memory.get_shared_context(session_for(2), message_limit=12)
     anchors = [m for m in shared["messages"] if m["anchor"]]
     assert any("Иван из Томска на связи" in m["content"] for m in anchors)
     assert len([m for m in shared["messages"] if not m["anchor"]]) == 12
@@ -175,10 +190,10 @@ def test_format_shared_memory_pins_anchor_and_drops_old_recent():
 
 async def test_other_chat_enters_prompt_as_shared_block_not_history(persona_router):
     router, generate = persona_router
-    await router.process("Иван из Томска на связи", conversation(2))
-    await router.process("Как дела?", conversation(3))
+    await router.process("Иван из Томска на связи", conversation(1, chat=10))
+    await router.process("Как дела?", conversation(1, chat=20))
     prompt = generate.call_args.kwargs["prompt"]
-    assert "ОБЩАЯ ПАМЯТЬ (записанные" in prompt
+    assert "ОБЩАЯ ПАМЯТЬ (записи" in prompt
     assert "Иван из Томска на связи" in prompt
     assert "Иван из Томска на связи" not in history_section(prompt)
     assert "верна ОБЩАЯ ПАМЯТЬ" in prompt
@@ -189,10 +204,10 @@ async def test_intro_anchor_reaches_prompt_even_after_newer_chatter(persona_rout
     then 20 newer food-talk messages, then «Как пообщалась с Иваном?» —
     the name must still be in the prompt."""
     router, generate = persona_router
-    memory.save_exchange(session_for(2), "Иван из Томска на связи", "Иван, добрый день")
+    memory.save_exchange(session_for(2, chat=20), "Иван из Томска на связи", "Иван, добрый день")
     for i in range(20):
-        memory.save_exchange(session_for(2), f"еда-{i}", f"ответ-{i}")
-    await router.process("Как пообщалась с Иваном?", conversation(3))
+        memory.save_exchange(session_for(2, chat=20), f"еда-{i}", f"ответ-{i}")
+    await router.process("Как пообщалась?", conversation(2))
     prompt = generate.call_args.kwargs["prompt"]
     assert "Иван из Томска на связи" in prompt
     assert "собеседник представился" in prompt
@@ -200,11 +215,11 @@ async def test_intro_anchor_reaches_prompt_even_after_newer_chatter(persona_rout
 
 async def test_current_chat_history_stays_session_local(persona_router):
     router, generate = persona_router
-    await router.process("ЛИЧНЫЙ-МАРКЕР", conversation(1))
-    await router.process("Другая тема", conversation(2))
+    await router.process("ЛИЧНЫЙ-МАРКЕР", conversation(1, chat=10))
+    await router.process("Другая тема", conversation(1, chat=20))
     prompt = generate.call_args.kwargs["prompt"]
     assert "ЛИЧНЫЙ-МАРКЕР" not in history_section(prompt)
-    # under the shared-memory policy the marker is still known — as memory
+    # тот же человек, другой чат — маркер известен как ОБЩАЯ ПАМЯТЬ
     assert "ЛИЧНЫЙ-МАРКЕР" in prompt
 
 
@@ -213,7 +228,7 @@ async def test_single_chat_has_no_shared_block(persona_router):
     await router.process("Привет", conversation(1))
     await router.process("Привет ещё раз", conversation(1))
     prompt = generate.call_args.kwargs["prompt"]
-    assert "ОБЩАЯ ПАМЯТЬ (записанные" not in prompt
+    assert "ОБЩАЯ ПАМЯТЬ (записи" not in prompt
 
 
 # ─── Deterministic memory lookup («тебе X писал?») ───────────────

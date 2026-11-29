@@ -41,13 +41,14 @@ def _chat_label(session_id) -> str:
 
 
 def format_shared_memory(shared: Optional[Dict], max_chars: int = 3500) -> str:
-    """One person, one memory: bounded digest of OTHER conversations.
+    """One person, one memory: bounded digest of the same person's OTHER chats.
 
-    Messages are GROUPED per chat under an identity header quoting the
+    The input is already person-scoped (PersistentMemory.get_shared_context);
+    messages are GROUPED per chat under an identity header quoting the
     interlocutor's introduction — flat "(chat N)" tags did not read as one
-    person (measured 2026-11-26: «Иван из Томска» and the same chat's food
-    talk were treated as two different people). Intro headers are pinned and
-    survive the budget; only recent lines are dropped, oldest first.
+    person (measured 2026-11-26). Intro headers are pinned and survive the
+    budget; only recent lines are dropped, oldest first. Other PEOPLE never
+    appear here — third-party records arrive only via format_memory_lookup.
     """
     if not shared:
         return ""
