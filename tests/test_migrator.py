@@ -200,35 +200,129 @@ def test_store_tables_scope():
     from database.schema_pg import store_tables
     names = store_tables()
     assert "messages" in names and "dialogue_proactive_claims" in names
-    assert "creative_diary" not in names
-    assert len(names) == 14
+    # Stage C: person_op_log (контракт IdentityGraphReader) и бывшие raw-sqlite
+    # фичи теперь принадлежат схеме стора
+    assert "person_op_log" in names
+    assert "creative_diary" in names
+    assert "telegram_proactive_history" in names
+    assert len(names) == 17
 
 
-def test_sqlite_side_feature_tables_are_skipped(tmp_path):
-    """raw-sqlite3 фичи (creative_diary и т.п.) не уезжают в PG."""
+def test_unknown_sqlite_tables_are_still_skipped(tmp_path):
+    """Вне-схемные raw-таблицы не уезжают в PG, creative_diary — уезжает (Stage C)."""
     dsn = require_dsn()
     reset_schema(dsn)
     db_path = _build_sqlite(tmp_path)
     src = sqlite3.connect(str(db_path))
-    src.execute("CREATE TABLE creative_diary (id INTEGER PRIMARY KEY AUTOINCREMENT,"
-                " created_at TEXT NOT NULL, theme TEXT NOT NULL, thought TEXT NOT NULL,"
-                " mood TEXT NOT NULL, state_json TEXT NOT NULL, published_at TEXT,"
-                " publish_target TEXT)")
+    src.execute("CREATE TABLE legacy_notes (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " note TEXT NOT NULL)")
+    src.execute("INSERT INTO legacy_notes (note) VALUES ('старая raw-таблица')")
+    # creative_diary уже создала схема стора (Stage C) — только вставляем строку
     src.execute("INSERT INTO creative_diary (created_at, theme, thought, mood, state_json)"
                 " VALUES ('2026-11-30T10:00:00', 't', 't', 'm', '{}')")
     src.commit()
     src.close()
     report, ok = migrator.run(str(db_path), dsn)
     assert ok
+    results = {row[0]: row[4] for row in report}
+    assert results.get("creative_diary") == "MATCH"
     skipped = [row for row in report if row[4] == "SKIPPED"]
-    assert any(row[0].startswith("creative_diary") for row in skipped)
+    assert any(row[0].startswith("legacy_notes") for row in skipped)
 
     import psycopg
     with psycopg.connect(dsn) as conn:
         tables = [row[0] for row in conn.execute(
             "SELECT table_name FROM information_schema.tables"
             " WHERE table_schema = 'public'")]
-    assert "creative_diary" not in tables
+    assert "creative_diary" in tables
+    assert "legacy_notes" not in tables
+
+
+def test_tables_filter_migrates_only_selected_and_spares_live_rows(tmp_path):
+    """--tables переносит только выбранные таблицы и НЕ трогает остальные.
+
+    Прод-инвариант Stage C: 14 таблиц уже живут в PG и ушли вперёд SQLite,
+    полный прогон перезаписал бы живые строки через ON CONFLICT DO UPDATE.
+    """
+    dsn = require_dsn()
+    reset_schema(dsn)
+    db_path = _build_sqlite(tmp_path)
+
+    # в SQLite есть и дневник, и проактив-история (схему уже создал стор)
+    src = sqlite3.connect(str(db_path))
+    src.execute("INSERT INTO creative_diary (created_at, theme, thought, mood, state_json)"
+                " VALUES ('2026-11-30T10:00:00', 'сон', 'т', 'м', '{}')")
+    src.execute("INSERT INTO creative_diary (created_at, theme, thought, mood, state_json)"
+                " VALUES ('2026-11-30T11:00:00', 'вода', 'т2', 'м2', '{}')")
+    src.execute("INSERT INTO telegram_proactive_history (chat_id, last_proactive_at,"
+                " recent_messages_json) VALUES (501, '2026-11-30T10:00:00', '[\"hi\"]')")
+    src.commit()
+    src.close()
+
+    # 1) полный прогон — PG получает всё (как Этап B)
+    report, ok = migrator.run(str(db_path), dsn)
+    assert ok, report
+
+    import psycopg
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        # 2) PG ушёл вперёд: строки messages/persons изменены «в проде»
+        conn.execute("UPDATE messages SET content = 'ЖИВАЯ ВЕРСИЯ ИЗ ПРОДА' WHERE id = 1")
+        conn.execute("UPDATE persons SET display_name = 'обновлено в проде'"
+                    " WHERE person_id = 1")
+        conn.execute("INSERT INTO messages (session_id, role, content, timestamp)"
+                    " VALUES ('s', 'user', 'новое сообщение из прода',"
+                    " '2026-12-01T00:00:00')")
+        # имитируем «отмотанный» sequence messages: setval строго по выбранным
+        # таблицам не должен его трогать
+        conn.execute("SELECT setval(pg_get_serial_sequence('messages', 'id'), 100, true)")
+
+    # 3) фильтрованный прогон: только дневник и проактив-история
+    report2, ok2 = migrator.run(
+        str(db_path), dsn, tables=["creative_diary", "telegram_proactive_history"])
+    assert ok2, report2
+    names = [row[0] for row in report2]
+    assert all(
+        name in ("creative_diary", "telegram_proactive_history")
+        or name.startswith("*setval creative_diary.id")
+        for name in names
+    ), names
+    results = {row[0]: row[4] for row in report2}
+    assert results["creative_diary"] == "MATCH"
+    assert results["telegram_proactive_history"] == "MATCH"
+    assert results["*setval creative_diary.id"] == "DONE"
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        # 4) живые строки messages/persons НЕ тронуты
+        content = conn.execute(
+            "SELECT content FROM messages WHERE id = 1").fetchone()[0]
+        assert content == "ЖИВАЯ ВЕРСИЯ ИЗ ПРОДА"
+        name = conn.execute(
+            "SELECT display_name FROM persons WHERE person_id = 1").fetchone()[0]
+        assert name == "обновлено в проде"
+        extra = conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE content = 'новое сообщение из прода'"
+        ).fetchone()[0]
+        assert extra == 1
+        # 5) setval НЕ выполнялся для messages: nextval продолжает со 101,
+        # а не с MAX+1 (=8), как было бы после _reset_serials по всем таблицам
+        new_id = conn.execute(
+            "INSERT INTO messages (session_id, role, content, timestamp)"
+            " VALUES ('s', 'user', 'x', '2026-12-02T00:00:00') RETURNING id"
+        ).fetchone()[0]
+        assert new_id == 101, "setval по невыбранным таблицам запрещён"
+        # 6) setval creative_diary.id отработал: следующая запись = MAX+1
+        diary_id = conn.execute(
+            "INSERT INTO creative_diary (created_at, theme, thought, mood, state_json)"
+            " VALUES ('2026-12-01T00:00:00', 't', 't', 'm', '{}') RETURNING id"
+        ).fetchone()[0]
+        assert diary_id == 3
+
+    # 7) неизвестное имя таблицы — валидация
+    with pytest.raises(ValueError):
+        migrator.run(str(db_path), dsn, tables=["nope"])
+    assert migrator.main(
+        ["--sqlite", str(db_path), "--dsn", dsn, "--tables", "nope", "--dry-run"]
+    ) == 2
 
 
 def test_cli_exit_codes(tmp_path):

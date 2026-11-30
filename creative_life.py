@@ -15,10 +15,8 @@ import json
 import logging
 import random
 import re
-import sqlite3
-from contextlib import closing
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from emotional_core import STOCKHOLM
 from kristina_identity import BASE_IDENTITY, WORK_LIFE_THEMES
@@ -72,47 +70,49 @@ def validate_thought(text) -> str:
 
 
 class CreativeDiary:
-    """Persistent record of thoughts; publication state is filled in later."""
+    """Persistent record of thoughts; publication state is filled in later.
 
-    def __init__(self, db_path: str):
-        self.db_path = db_path
-        with closing(sqlite3.connect(db_path)) as conn, conn:
-            conn.execute("""CREATE TABLE IF NOT EXISTS creative_diary (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                created_at TEXT NOT NULL,
-                theme TEXT NOT NULL,
-                thought TEXT NOT NULL,
-                mood TEXT NOT NULL,
-                state_json TEXT NOT NULL,
-                published_at TEXT,
-                publish_target TEXT
-            )""")
+    Stage C: все чтения/записи идут через общий стор (PersistentMemory /
+    PGSyncFacade) — raw-sqlite писателей в kristina_memory.db не осталось,
+    схема creative_diary живёт в persistent_memory._init_db / schema_pg.
+    """
+
+    def __init__(self, memory: Any):
+        self.memory = memory
 
     def record(self, *, created_at: datetime, theme: str, thought: str, emotional_state: Dict) -> int:
-        with closing(sqlite3.connect(self.db_path, timeout=5)) as conn, conn:
+        conn = self.memory._get_connection()
+        with conn:
             cursor = conn.execute(
-                "INSERT INTO creative_diary (created_at, theme, thought, mood, state_json) VALUES (?,?,?,?,?)",
-                (created_at.isoformat(), theme, thought, emotional_state.get("mood_description", ""),
+                "INSERT INTO creative_diary (created_at, theme, thought, mood, state_json)"
+                " VALUES (?,?,?,?,?) RETURNING id",
+                (created_at.isoformat(), theme, thought,
+                 emotional_state.get("mood_description", ""),
                  json.dumps(emotional_state.get("state", {}), ensure_ascii=False)),
             )
-            return cursor.lastrowid
+            # RETURNING id: fetch строго после execute (PG-фасад буферизует ответ)
+            row = cursor.fetchone()
+        return int(row[0])
 
     def recent(self, limit: int = 20):
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                "SELECT * FROM creative_diary ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        conn = self.memory._get_connection()
+        rows = conn.execute(
+            "SELECT * FROM creative_diary ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [dict(row) for row in rows]
 
     def last_created_at(self) -> Optional[datetime]:
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            row = conn.execute("SELECT created_at FROM creative_diary ORDER BY id DESC LIMIT 1").fetchone()
+        conn = self.memory._get_connection()
+        row = conn.execute(
+            "SELECT created_at FROM creative_diary ORDER BY id DESC LIMIT 1"
+        ).fetchone()
         return datetime.fromisoformat(row[0]) if row else None
 
     def mark_published(self, entry_id: int, *, at: datetime, target: str) -> bool:
-        with closing(sqlite3.connect(self.db_path, timeout=5)) as conn, conn:
+        conn = self.memory._get_connection()
+        with conn:
             cursor = conn.execute(
-                "UPDATE creative_diary SET published_at=?, publish_target=? WHERE id=? AND published_at IS NULL",
+                "UPDATE creative_diary SET published_at=?, publish_target=? WHERE id=?"
+                " AND published_at IS NULL",
                 (at.isoformat(), target, entry_id))
             return cursor.rowcount == 1
 

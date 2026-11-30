@@ -56,17 +56,6 @@ def enable_wal_on_path(db_path: Optional[str]) -> None:
         conn.execute("PRAGMA busy_timeout=5000;")
 
 
-def ensure_proactive_history_table(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS telegram_proactive_history (
-            chat_id INTEGER PRIMARY KEY CHECK (chat_id > 0),
-            last_proactive_at TEXT,
-            recent_messages_json TEXT NOT NULL DEFAULT '[]'
-        )
-        """
-    )
-
 
 def save_proactive_delivery(
     memory: Any,
@@ -81,7 +70,6 @@ def save_proactive_delivery(
     stamp = sent_at.astimezone(timezone.utc).isoformat()
     payload = json.dumps(list(recent_messages)[-6:], ensure_ascii=False)
     with conn:
-        ensure_proactive_history_table(conn)
         conn.execute(
             """
             INSERT INTO telegram_proactive_history(chat_id, last_proactive_at, recent_messages_json)
@@ -100,7 +88,6 @@ def load_proactive_history(memory: Any) -> Dict[int, Dict[str, Any]]:
         return {}
     conn = memory._get_connection()
     with conn:
-        ensure_proactive_history_table(conn)
         rows = conn.execute(
             "SELECT chat_id, last_proactive_at, recent_messages_json FROM telegram_proactive_history"
         ).fetchall()
@@ -262,9 +249,6 @@ async def maybe_run_nightly_rem_consolidation(
     brain_db = getattr(emotional_core_obj, "db_path", None) or os.getenv("KRISTINA_STATE_DB", "kristina_state.db")
     if not brain_db or str(brain_db) == ":memory:":
         return None
-    diary_db = getattr(memory, "db_path", None) or str(brain_db)
-    if str(diary_db) == ":memory:":
-        diary_db = str(brain_db)
 
     def _claim() -> bool:
         # INSERT OR IGNORE = атомарный захват ночи: ровно один победитель на
@@ -300,7 +284,7 @@ async def maybe_run_nightly_rem_consolidation(
         )
         if has_dream_material:
             gen = generate_fn or ai_generate(get_ai_client())
-            diary = CreativeDiary(str(diary_db))
+            diary = CreativeDiary(memory)
             life = CreativeLife(emotional_core_obj, diary, gen, clock=lambda: ts)
             dream_result = await life.record_rem_dream(seed)
     except BaseException:

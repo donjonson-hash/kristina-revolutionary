@@ -28,6 +28,8 @@ _SQLITE_NOW = "(to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'))"
 SERIAL_TABLES = {
     "messages": "id",
     "persons": "person_id",
+    "creative_diary": "id",
+    "person_op_log": "id",
 }
 
 DDL: Sequence[str] = (
@@ -118,16 +120,39 @@ DDL: Sequence[str] = (
         chat_id BIGINT PRIMARY KEY CHECK (chat_id > 0),
         last_user_at TEXT NOT NULL, next_opportunity_at TEXT NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS person_op_log (
+        id BIGSERIAL PRIMARY KEY,
+        person_id BIGINT NOT NULL,
+        op TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_person_op_log_person ON person_op_log(person_id)",
+    "CREATE INDEX IF NOT EXISTS idx_person_op_log_op ON person_op_log(op)",
+    """CREATE TABLE IF NOT EXISTS creative_diary (
+        id BIGSERIAL PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        theme TEXT NOT NULL,
+        thought TEXT NOT NULL,
+        mood TEXT NOT NULL,
+        state_json TEXT NOT NULL,
+        published_at TEXT,
+        publish_target TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS telegram_proactive_history (
+        chat_id BIGINT PRIMARY KEY CHECK (chat_id > 0),
+        last_proactive_at TEXT,
+        recent_messages_json TEXT NOT NULL DEFAULT '[]'
+    )""",
 )
 
 
 def store_tables() -> List[str]:
     """Table names owned by the store schema (memory DB core).
 
-    The production kristina_memory.db also carries raw-sqlite feature tables
-    (creative_diary via creative_life.CreativeDiary, telegram_proactive_history
-    via brain_core_runtime) written through direct sqlite3 connections — they
-    stay on the SQLite side and are excluded from the PostgreSQL migration.
+    Stage C: creative_diary and telegram_proactive_history moved from
+    raw-sqlite writers into the shared store — the schema now owns the full
+    table set and nothing in kristina_memory.db is excluded from the
+    PostgreSQL migration.
     """
     names = []
     for statement in DDL:
