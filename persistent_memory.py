@@ -31,15 +31,30 @@ def parse_account(session_id) -> Optional[tuple]:
     return None
 
 class PersistentMemory:
-    """SQLite-хранилище диалогов (синхронная версия)"""
+    """Синхронное хранилище диалогов: SQLite (по умолчанию) или PostgreSQL.
+
+    Stage B (PR 2): если задан KRISTINA_DATABASE_URL (фолбэк DATABASE_URL) с
+    DSN ``postgresql://...``, стор работает через ``database.pg_sync_facade``:
+    тот же набор SQL, синхронные транзакции на арендованном коннекте пула.
+    """
     
     def __init__(self, db_path: str = DB_PATH):
         self.db_path = db_path
         self._local = threading.local()
+        self._pg = None
+        dsn = os.getenv("KRISTINA_DATABASE_URL") or os.getenv("DATABASE_URL") or ""
+        if dsn.lower().startswith(("postgresql://", "postgres://")):
+            from database.pg_sync_facade import PGSyncFacade
+            self._pg = PGSyncFacade(dsn)
+            self._pg.open(wait=True)
         self._init_db()
     
     def _get_connection(self):
         """Получить соединение с БД (потокобезопасно)"""
+        if self._pg is not None:
+            if not hasattr(self._local, 'pg_connection'):
+                self._local.pg_connection = self._pg.connection()
+            return self._local.pg_connection
         if not hasattr(self._local, 'connection'):
             self._local.connection = sqlite3.connect(self.db_path, check_same_thread=False)
             self._local.connection.row_factory = sqlite3.Row
@@ -47,6 +62,16 @@ class PersistentMemory:
     
     def _init_db(self):
         """Инициализация базы данных"""
+        if self._pg is not None:
+            # Схема PG поставляется database.schema_pg целиком (DDL модулей
+            # init_tables рассчитан на SQLite-конкретику вроде AUTOINCREMENT).
+            from database.schema_pg import create_all
+            with self._pg.transaction() as conn:
+                create_all(conn)
+                self._migrate_identity(conn)
+            self._apply_ttl()
+            print("✅ База данных готова: PostgreSQL")
+            return
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
@@ -118,9 +143,7 @@ class PersistentMemory:
             )
         """)
         self._migrate_identity(conn)
-        ttl = os.getenv("KRISTINA_MEMORY_TTL_DAYS", "")
-        if str(ttl).isdigit() and int(ttl) > 0:
-            self.purge_older_than(int(ttl))
+        self._apply_ttl()
         
         from intention_cycle import init_tables
         init_tables(conn)
@@ -132,6 +155,12 @@ class PersistentMemory:
         conn.close()
         print(f"✅ База данных готова: {self.db_path}")
     
+    def _apply_ttl(self) -> None:
+        """TTL действует одинаково на обоих бэкендах."""
+        ttl = os.getenv("KRISTINA_MEMORY_TTL_DAYS", "")
+        if str(ttl).isdigit() and int(ttl) > 0:
+            self.purge_older_than(int(ttl))
+
     def resolve_person_id(self, session_id: str, conn=None) -> Optional[int]:
         """person_id for a session; auto-registers new accounts (idempotent).
 
@@ -161,17 +190,19 @@ class PersistentMemory:
                 person_id = linked[0]
             else:
                 created = own.execute(
-                    "INSERT INTO persons (created_at) VALUES (?)",
+                    "INSERT INTO persons (created_at) VALUES (?) RETURNING person_id",
                     (datetime.now(timezone.utc).isoformat(),),
                 )
-                person_id = created.lastrowid
+                person_id = created.fetchone()[0]
             own.execute(
-                "INSERT OR IGNORE INTO person_accounts"
-                " (provider, external_id, person_id, created_at) VALUES (?, ?, ?, ?)",
+                "INSERT INTO person_accounts"
+                " (provider, external_id, person_id, created_at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (provider, external_id) DO NOTHING",
                 (provider, external_id, person_id, datetime.now(timezone.utc).isoformat()),
             )
         own.execute(
-            "INSERT OR IGNORE INTO session_persons (session_id, person_id) VALUES (?, ?)",
+            "INSERT INTO session_persons (session_id, person_id) VALUES (?, ?)"
+            " ON CONFLICT (session_id) DO NOTHING",
             (session_id, person_id),
         )
         if conn is None:
@@ -228,7 +259,7 @@ class PersistentMemory:
         conn = self._get_connection()
         my_person = self._lookup_person_id(parse_account(exclude_session_id))
         rows = conn.execute(
-            """SELECT pa.person_id, pa.external_id,
+            """SELECT pa.person_id, MIN(pa.external_id) AS external_id,
                       (SELECT m.content FROM messages m
                          JOIN session_persons sp ON sp.session_id = m.session_id
                         WHERE sp.person_id = pa.person_id AND m.role = 'user'
@@ -288,8 +319,11 @@ class PersistentMemory:
         deleted = 0
         for key in ("session_id", "user_id", "chat_id"):
             if key in cols:
+                # CAST(... AS TEXT): смешанные session/user/chat значения в одном
+                # списке; SQLite сравнивает нестрого, PG бросает bigint-ошибку
                 deleted += conn.execute(
-                    f"DELETE FROM {table} WHERE {key} IN ({marks})", tuple(values)
+                    f"DELETE FROM {table} WHERE CAST({key} AS TEXT) IN ({marks})",
+                    tuple(values)
                 ).rowcount
         return deleted
 
@@ -403,17 +437,19 @@ class PersistentMemory:
                 Appraisal.parse(json.dumps(asdict(appraisal), ensure_ascii=False), user_input)
             user_row = conn.execute(
                 """INSERT INTO messages (session_id, role, content, channel, timestamp)
-                   VALUES (?, 'user', ?, ?, ?)""",
+                   VALUES (?, 'user', ?, ?, ?) RETURNING id""",
                 (session_id, user_input, channel, timestamp),
             )
+            user_message_id = user_row.fetchone()[0]
             assistant_row = conn.execute(
                 """INSERT INTO messages (session_id, role, content, channel, timestamp, speaker)
-                   VALUES (?, 'assistant', ?, ?, ?, ?)""",
+                   VALUES (?, 'assistant', ?, ?, ?, ?) RETURNING id""",
                 (session_id, response, channel, timestamp, speaker),
             )
+            assistant_message_id = assistant_row.fetchone()[0]
             receipt = apply_exchange(
-                conn, session_id, user_input, response, user_row.lastrowid,
-                assistant_row.lastrowid,
+                conn, session_id, user_input, response, user_message_id,
+                assistant_message_id,
                 update=getattr(appraisal, "dialogue", None), event_id=event_id,
                 expected_revision=expected_revision, now=now,
             )
@@ -426,11 +462,16 @@ class PersistentMemory:
                 conn.execute("DELETE FROM cognitive_interests WHERE session_id = ?", (session_id,))
             elif appraisal is not None and appraisal.interest_action == "replace":
                 conn.execute(
-                    """INSERT OR REPLACE INTO cognitive_interests
+                    """INSERT INTO cognitive_interests
                        (session_id, topic, reflection, source_quote, source_message_id, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT (session_id) DO UPDATE SET
+                           topic = excluded.topic, reflection = excluded.reflection,
+                           source_quote = excluded.source_quote,
+                           source_message_id = excluded.source_message_id,
+                           updated_at = excluded.updated_at""",
                     (session_id, appraisal.topic, appraisal.reflection, appraisal.source_quote,
-                     user_row.lastrowid, datetime.now(timezone.utc).isoformat()),
+                     user_message_id, datetime.now(timezone.utc).isoformat()),
                 )
             return receipt
 
@@ -611,6 +652,12 @@ class PersistentMemory:
 
     def close(self):
         """Закрыть соединение"""
+        if self._pg is not None:
+            if hasattr(self._local, 'pg_connection'):
+                self._local.pg_connection.close()
+                del self._local.pg_connection
+            self._pg.close()
+            return
         if hasattr(self._local, 'connection'):
             self._local.connection.close()
             del self._local.connection

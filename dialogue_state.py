@@ -376,12 +376,14 @@ class DialogueStore:
                 return False
             session_id = row[0]
             message = conn.execute("""INSERT INTO messages
-                (session_id,role,content,channel,timestamp) VALUES (?,'assistant',?,?,?)""",
+                (session_id,role,content,channel,timestamp) VALUES (?,'assistant',?,?,?)
+                RETURNING id""",
                                    (session_id, text, channel, timestamp.isoformat()))
+            message_id = message.fetchone()[0]
             state = _load(conn, session_id)
             if state["revision"] == row[1]:
                 state["proactive_since_user"] = 1
-                _register_question(state, text, message.lastrowid, timestamp)
+                _register_question(state, text, message_id, timestamp)
             # A delivery completion can arrive after a newer user turn. Keep its
             # message and cooldown, without reopening an answered question or
             # spending the new turn's proactive budget on the stale generation.
