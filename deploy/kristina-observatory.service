@@ -1,5 +1,5 @@
 [Unit]
-Description=Kristina Brain Core v1.2.0 Online Synaptic Observatory
+Description=Kristina Brain Core Online Synaptic Observatory
 After=network.target kristina-bot.service
 
 [Service]
