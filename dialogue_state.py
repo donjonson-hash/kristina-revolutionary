@@ -324,7 +324,16 @@ class DialogueStore:
             return conn.execute("""DELETE FROM dialogue_proactive_claims
                 WHERE session_id=? AND status='reserved'""", (session_id,)).rowcount
 
-    def claim_proactive(self, session_id, now=None):
+    def claim_proactive(self, session_id, now=None, *, slot_id=None,
+                        slot_window_minutes=10):
+        """Резерв проактивного слота сессии; slot_id — ключ кулдаун-слота.
+
+        Stage C2: слот per-person (slot_id='person:{id}') держит семантику
+        одного победителя, как try_claim_proactive_slot в brain-core v1.5.2:
+        пока маркер слота жив (окно = slot_window_minutes, у бота это кулдаун
+        проактива), вторая сессия ТОГО ЖЕ человека получает None — связанные
+        чаты не получают двойной пинг.
+        """
         timestamp = _now(now)
         conn = self.memory._get_connection()
         with conn:
@@ -332,13 +341,27 @@ class DialogueStore:
             state = _load(conn, session_id)
             if proactive_block_reason(state, timestamp):
                 return None
-            conn.execute("""DELETE FROM dialogue_proactive_claims WHERE session_id=?
-                AND status='reserved' AND expires_at<=?""", (session_id, timestamp.isoformat()))
+            conn.execute("""DELETE FROM dialogue_proactive_claims
+                WHERE status='reserved' AND expires_at<=?""", (timestamp.isoformat(),))
+            if slot_id is not None:
+                busy = conn.execute("""SELECT 1 FROM dialogue_proactive_claims
+                    WHERE session_id=? AND status IN ('reserved','sending')
+                    AND expires_at>? LIMIT 1""",
+                    (slot_id, timestamp.isoformat())).fetchone()
+                if busy is not None:
+                    return None
             token = uuid.uuid4().hex
             conn.execute("""INSERT INTO dialogue_proactive_claims
                 (token,session_id,revision,status,expires_at) VALUES (?,?,?,'reserved',?)""",
                          (token, session_id, state["revision"],
                           (timestamp + timedelta(minutes=10)).isoformat()))
+            if slot_id is not None:
+                # маркер слота: не возвращается наружу, живёт окно кулдауна
+                conn.execute("""INSERT INTO dialogue_proactive_claims
+                    (token,session_id,revision,status,expires_at) VALUES (?,?,?,'reserved',?)""",
+                             (uuid.uuid4().hex, slot_id, state["revision"],
+                              (timestamp + timedelta(
+                                  minutes=max(1, int(slot_window_minutes)))).isoformat()))
             return token
 
     def mark_sending(self, token, now=None):

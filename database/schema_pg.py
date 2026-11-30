@@ -120,6 +120,18 @@ DDL: Sequence[str] = (
         chat_id BIGINT PRIMARY KEY CHECK (chat_id > 0),
         last_user_at TEXT NOT NULL, next_opportunity_at TEXT NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS messages_archive (
+        id BIGINT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        speaker TEXT,
+        channel TEXT DEFAULT 'unknown',
+        timestamp TEXT NOT NULL,
+        created_at TEXT DEFAULT """ + _SQLITE_NOW + """
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_messages_archive_session ON messages_archive(session_id)",
+    "CREATE INDEX IF NOT EXISTS idx_messages_archive_timestamp ON messages_archive(timestamp)",
     """CREATE TABLE IF NOT EXISTS person_op_log (
         id BIGSERIAL PRIMARY KEY,
         person_id BIGINT NOT NULL,

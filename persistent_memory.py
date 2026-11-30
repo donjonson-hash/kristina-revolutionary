@@ -181,6 +181,28 @@ class PersistentMemory:
             )
         """)
 
+        # Stage C2: TTL архивирует сообщения сюда вместо удаления.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS messages_archive (
+                id INTEGER PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                speaker TEXT,
+                channel TEXT DEFAULT 'unknown',
+                timestamp TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_archive_session"
+            " ON messages_archive(session_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_archive_timestamp"
+            " ON messages_archive(timestamp)"
+        )
+
         self._migrate_identity(conn)
         self._apply_ttl()
         
@@ -194,6 +216,17 @@ class PersistentMemory:
         conn.close()
         print(f"✅ База данных готова: {self.db_path}")
     
+    def _log_person_op(self, conn, person_id: int, op: str) -> None:
+        """Zero-PII журнал операций над персонами (Stage C2).
+
+        Только числовой person_id, код операции и UTC ISO-время: никаких
+        внешних id, имён и текстов. Читается IdentityGraphReader (v1.5.2).
+        """
+        conn.execute(
+            "INSERT INTO person_op_log (person_id, op, created_at) VALUES (?, ?, ?)",
+            (int(person_id), str(op), datetime.now(timezone.utc).isoformat()),
+        )
+
     def _apply_ttl(self) -> None:
         """TTL действует одинаково на обоих бэкендах."""
         ttl = os.getenv("KRISTINA_MEMORY_TTL_DAYS", "")
@@ -347,6 +380,7 @@ class PersistentMemory:
             conn.execute("UPDATE session_persons SET person_id = ? WHERE person_id = ?",
                          (source, target[0]))
             conn.execute("DELETE FROM persons WHERE person_id = ?", (target[0],))
+            self._log_person_op(conn, source, "link")
         return {"status": "linked", "person_id": source, "merged_person_id": target[0]}
 
     def _purge_matching(self, conn, table: str, values: List[str]) -> int:
@@ -395,11 +429,14 @@ class PersistentMemory:
                     "accounts": ext_ids, "sessions": len(sessions)}
         deleted = {}
         with conn:
-            for table in ("messages", "cognitive_interests", "sessions",
-                          "dialogue_states", "dialogue_events",
+            # Stage C2: все таблицы с данными персоны, включая архив и
+            # проактивную историю; person_op_log НЕ трогаем — остаётся только
+            # обезличенная запись op='forgetme' с числовым person_id.
+            for table in ("messages", "messages_archive", "cognitive_interests",
+                          "sessions", "dialogue_states", "dialogue_events",
                           "dialogue_proactive_claims", "agent_intentions",
                           "telegram_user_preferences", "telegram_session_preferences",
-                          "telegram_private_chats"):
+                          "telegram_private_chats", "telegram_proactive_history"):
                 deleted[table] = self._purge_matching(conn, table, values)
             deleted["session_persons"] = conn.execute(
                 "DELETE FROM session_persons WHERE person_id = ?", (person_id,)).rowcount
@@ -407,17 +444,36 @@ class PersistentMemory:
                 "DELETE FROM person_accounts WHERE person_id = ?", (person_id,)).rowcount
             deleted["persons"] = conn.execute(
                 "DELETE FROM persons WHERE person_id = ?", (person_id,)).rowcount
+            self._log_person_op(conn, person_id, "forgetme")
         return {"status": "forgotten", "person_id": person_id, "deleted": deleted}
 
     def purge_older_than(self, days: int) -> Dict:
-        """TTL: сообщения и интересы старше N дней удаляются (Фаза 3)."""
+        """TTL: устаревшие сообщения АРХИВИРУЮТСЯ в messages_archive (Фаза 3).
+
+        Одна транзакция: INSERT ... SELECT ... ON CONFLICT DO NOTHING в архив,
+        затем DELETE из messages. В person_op_log пишется ровно одна запись
+        op='ttl_compact' (person_id=0 — системная операция) строго тогда,
+        когда реально перемещено > 0 строк.
+        """
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         conn = self._get_connection()
         with conn:
-            n_msg = conn.execute("DELETE FROM messages WHERE timestamp < ?", (cutoff,)).rowcount
+            moved = conn.execute(
+                "INSERT INTO messages_archive"
+                " (id, session_id, role, content, speaker, channel, timestamp, created_at)"
+                " SELECT id, session_id, role, content, speaker, channel, timestamp, created_at"
+                " FROM messages WHERE timestamp < ?"
+                " ON CONFLICT (id) DO NOTHING",
+                (cutoff,),
+            ).rowcount
+            n_msg = conn.execute(
+                "DELETE FROM messages WHERE timestamp < ?", (cutoff,)).rowcount
             n_int = conn.execute(
                 "DELETE FROM cognitive_interests WHERE updated_at < ?", (cutoff,)).rowcount
-        return {"cutoff": cutoff, "messages": n_msg, "interests": n_int}
+            if moved > 0:
+                self._log_person_op(conn, 0, "ttl_compact")
+        return {"cutoff": cutoff, "archived": moved, "messages": n_msg,
+                "interests": n_int}
 
     def save_message(self, session_id: str, role: str, content: str, 
                      speaker: str = None, channel: str = 'unknown'):

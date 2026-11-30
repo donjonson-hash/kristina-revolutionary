@@ -205,7 +205,8 @@ def test_store_tables_scope():
     assert "person_op_log" in names
     assert "creative_diary" in names
     assert "telegram_proactive_history" in names
-    assert len(names) == 17
+    assert "messages_archive" in names  # Stage C2: TTL-архив
+    assert len(names) == 18
 
 
 def test_unknown_sqlite_tables_are_still_skipped(tmp_path):

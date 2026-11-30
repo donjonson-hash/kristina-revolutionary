@@ -773,7 +773,17 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                 )
                 if decision.action != "message":
                     continue
-                claim = store.claim_proactive(session_id, now=now)
+                # Stage C2: слот per-person (person:{id}) — связанные чаты
+                # одного человека не получают двойной пинг; семантика одного
+                # победителя как у try_claim_proactive_slot (brain-core v1.5.2).
+                from identity_scope import interaction_scope
+                cooldown_window = getattr(decision_engine, "cooldown", timedelta(hours=2))
+                claim = store.claim_proactive(
+                    session_id,
+                    now=now,
+                    slot_id=interaction_scope(session_id, router.memory),
+                    slot_window_minutes=max(1, int(cooldown_window.total_seconds() // 60)),
+                )
                 if claim is None:
                     continue
                 history = router.memory.get_context_for_llm(session_id, limit=20)

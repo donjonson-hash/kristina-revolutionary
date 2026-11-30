@@ -8,7 +8,6 @@
     2. EmotionalCore — эволюция эмоций, циркадный ритм
     3. MoodEngine — обновление настроения, промпт, задержка
     4. PersistentMemory — запись/чтение сообщений
-    5. DialogMemory — сессии, контекст
     6. AgentRouter — маршрутизация + brain_recommendations (Stage 2)
     7. Полный pipeline — signal → brain → prompt enrichment
 """
@@ -242,43 +241,8 @@ def test_persistent_memory():
         pass
 
 
-# ═════════════════════════════════════════════════════════════
-# 5. DialogMemory
-# ═════════════════════════════════════════════════════════════
-async def test_dialog_memory():
-    section("5. DialogMemory — память диалогов")
-
-    try:
-        from dialog_memory import DialogMemory
-        ok("import dialog_memory")
-    except Exception as e:
-        fail("import dialog_memory", str(e))
-        return
-
-    TEST_DB = "test_dialog_pipeline.db"
-    dm = DialogMemory(db_path=TEST_DB)
-
-    # add messages
-    await dm.add_message("user_42", "user", "Привет Кристина!")
-    await dm.add_message("user_42", "assistant", "Привет! Что нового?", agent_type="persona", mood_energy="CURIOUS")
-    ok("add_message x2")
-
-    # get context
-    ctx = await dm.get_context("user_42", limit=10)
-    assert len(ctx) >= 2
-    assert ctx[0]["role"] == "user"
-    ok(f"get_context — {len(ctx)} сообщений")
-
-    # summary
-    summary = await dm.get_summary("user_42")
-    assert isinstance(summary, str) and len(summary) > 0
-    ok(f"get_summary — '{summary}'")
-
-    # cleanup
-    try:
-        os.remove(TEST_DB)
-    except Exception:
-        pass
+# Stage C2: секция DialogMemory удалена вместе с raw-sqlite модулем
+# dialog_memory (dialog_history) — путь выведен из обращения.
 
 
 # ═════════════════════════════════════════════════════════════
@@ -476,7 +440,6 @@ async def main():
     test_emotional_core()
     test_mood_engine()
     test_persistent_memory()
-    await test_dialog_memory()
     await test_agent_router()
     await test_full_pipeline()
 

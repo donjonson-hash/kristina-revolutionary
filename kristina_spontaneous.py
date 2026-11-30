@@ -3,8 +3,6 @@ Kristina Spontaneous — Живые сообщения от Кристины
 Без расписания, по настроению и контексту
 """
 
-import asyncio
-import os
 import random
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict
@@ -203,25 +201,5 @@ class KristinaSpontaneous:
         else:
             return random.choice(['спокойное', 'обычное', 'нейтральное'])
 
-
-# Тест
-if __name__ == "__main__":
-    import asyncio
-    from brain_unified import get_brain
-    from dialog_memory import DialogMemory
-
-    async def test():
-        brain = get_brain()
-        mem = DialogMemory()
-        spont = KristinaSpontaneous(brain, mem)
-
-        # user_id из переменной окружения, чтобы не хардкодить чужой id
-        user_id = os.getenv("KRISTINA_TEST_USER_ID", "test_user")
-
-        msg = await spont.should_message(user_id)
-        if msg:
-            print(f"📨 Кристина написала:\n{msg}")
-        else:
-            print("⏳ Пока рано писать")
-
-    asyncio.run(test())
+# Stage C2: raw-sqlite путь dialog_memory (dialog_history) выведен из
+# обращения — вместе с ним удалён и __main__-тест этого мёртвого модуля.
