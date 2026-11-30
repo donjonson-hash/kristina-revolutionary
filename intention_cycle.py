@@ -155,7 +155,10 @@ class IntentionStore:
                     VALUES (?,?,?,?,?,'planning',?,?,?)""", (identifier, interest['session_id'],
                     interest['source_message_id'], target_id, target['url'] if target else None,
                     stamp(now), stamp(now + PLANNING_LEASE), stamp(now)))
-                conn.execute("INSERT OR REPLACE INTO agent_work_budget VALUES (1,?)", (stamp(now),))
+                conn.execute(
+                    "INSERT INTO agent_work_budget (id, last_started) VALUES (1, ?)"
+                    " ON CONFLICT (id) DO UPDATE SET last_started = excluded.last_started",
+                    (stamp(now),))
                 data = dict(interest)
                 data.pop('session_id')
                 data['source_kind'] = 'user_report'

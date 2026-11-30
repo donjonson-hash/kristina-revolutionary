@@ -12,6 +12,8 @@ import json
 import logging
 import os
 import sqlite3
+
+from identity_scope import SOMA_SCOPE
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -22,6 +24,14 @@ from kristina_brain.autonomy import DecisionEngine as CoreV4DecisionEngine
 from kristina_brain.autonomy import DesireEngine as CoreV4DesireEngine
 from kristina_brain.modes import OrganismProjection as CoreV4Projection
 from kristina_brain.world import is_hour_in_window, resolve_iana_timezone
+
+# IdentityGraphReader (brain-core v1.5.1, Neuro Studio) смотрит в
+# BRAIN_IDENTITY_DATABASE_URL (фолбэк DATABASE_URL -> SQLite). После
+# переключения стора на PostgreSQL по ранбуку ридер обязан уехать вместе
+# с ним, если DSN не задан явно (явный имеет приоритет).
+_kristina_dsn = os.getenv("KRISTINA_DATABASE_URL") or ""
+if _kristina_dsn and not os.getenv("BRAIN_IDENTITY_DATABASE_URL"):
+    os.environ.setdefault("BRAIN_IDENTITY_DATABASE_URL", _kristina_dsn)
 
 T = TypeVar("T")
 
@@ -218,7 +228,7 @@ async def maybe_run_nightly_rem_consolidation(
     memory: Any,
     emotional_core_obj: Any,
     *,
-    scope_id: str = "default",
+    scope_id: str = SOMA_SCOPE,
     now: Optional[datetime] = None,
     force: bool = False,
     generate_fn: Optional[Callable[[str, str], Any]] = None,

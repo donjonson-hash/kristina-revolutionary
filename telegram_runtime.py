@@ -76,8 +76,9 @@ class TelegramRuntimeStore:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("""INSERT INTO telegram_private_chats VALUES (?,?,?)
-                ON CONFLICT(chat_id) DO UPDATE SET
-                    last_user_at=MAX(telegram_private_chats.last_user_at, excluded.last_user_at)""",
+                ON CONFLICT(chat_id) DO UPDATE SET last_user_at=CASE
+                    WHEN telegram_private_chats.last_user_at >= excluded.last_user_at
+                    THEN telegram_private_chats.last_user_at ELSE excluded.last_user_at END""",
                          (chat_id, _stamp(now), _stamp(first_due)))
             row = conn.execute("SELECT * FROM telegram_private_chats WHERE chat_id=?", (chat_id,)).fetchone()
         return self._chat(row)

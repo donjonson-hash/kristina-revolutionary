@@ -14,9 +14,13 @@ jinja2>=3.1.0
 httpx>=0.27.0
 bleach>=6.1.0
 
-# PostgreSQL (опционально)
+# PostgreSQL (Stage B): оба драйвера обязательны в прод-окружении —
+# psycopg[binary,pool] для синхронного стора revolutionary (binary-колёса
+# ставятся на прод-VM независимо от системного libpq5), asyncpg для ленивого
+# IdentityGraphReader brain-core. DSN postgresql://... валиден для обоих.
 asyncpg>=0.29.0
+psycopg[binary,pool]>=3.1
 
 # Reproducible JSON Schema experiments (date/date-time format assertions)
 jsonschema[format-nongpl]==4.26.0
-kristina-brain-core @ git+https://github.com/donjonson-hash/kristina-brain-core.git@v1.4.6
+kristina-brain-core[postgres] @ git+https://github.com/donjonson-hash/kristina-brain-core.git@v1.5.1

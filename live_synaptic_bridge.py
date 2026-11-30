@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from kristina_brain import AsyncSQLiteStateStore, BrainEngine
+from identity_scope import ANON_SCOPE
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +146,7 @@ async def pulse_live_telegram_turn(
     message_text: str,
     response_text: str = "",
     *,
-    scope_id: str = "default",
+    scope_id: str = ANON_SCOPE,
     db_path: str | None = None,
 ) -> dict[str, Any] | None:
     """Безопасно отправляет живой синаптический импульс в kristina_state.db после ответа бота."""

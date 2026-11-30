@@ -420,7 +420,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(response_text)
     from live_synaptic_bridge import pulse_live_telegram_turn
-    await pulse_live_telegram_turn(message_text, response_text)
+    from identity_scope import interaction_scope
+    await pulse_live_telegram_turn(
+        message_text, response_text, scope_id=interaction_scope(session_id, router.memory)
+    )
 
     if user_tts_enabled.get(user_id, False):
         try:
