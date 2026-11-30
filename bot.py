@@ -127,10 +127,10 @@ def get_shadow_telemetry_store():
 
 
 def get_creative_life() -> CreativeLife:
-    """Diary lives next to the emotional state; created on first use, not at import."""
+    """Diary lives in the shared memory store; created on first use, not at import."""
     global creative_life
     if creative_life is None:
-        creative_life = CreativeLife(emotional_core, CreativeDiary(emotional_core.db_path), ai_generate(ai))
+        creative_life = CreativeLife(emotional_core, CreativeDiary(router.memory), ai_generate(ai))
     return creative_life
 
 

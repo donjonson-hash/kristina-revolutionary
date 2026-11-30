@@ -9,6 +9,7 @@ import brain_llm_integration
 import brain_core_runtime as bcr
 from brain_core_runtime import maybe_run_nightly_rem_consolidation
 from creative_life import CreativeDiary
+from persistent_memory import PersistentMemory
 from kristina_brain import AsyncSQLiteStateStore, BrainEngine
 from kristina_identity import BASE_IDENTITY
 from self_learning import SelfLearningAgent
@@ -72,7 +73,7 @@ async def test_synaptic_self_learning_and_rem_dream_notebook(tmp_path):
         return "Мне снилось, что автобус на Свеавеген остановился прямо у тёплого прибоя в Унаватуне, а в мокром блокноте осталась одна честная строчка."
 
     night_ts = datetime(2026, 11, 23, 2, 30, tzinfo=timezone.utc)  # 03:30 Europe/Stockholm
-    dummy_mem = SimpleNamespace(db_path=diary_db)
+    dummy_mem = PersistentMemory(db_path=diary_db)
     dummy_core = DummyCore()
 
     res1 = await maybe_run_nightly_rem_consolidation(
@@ -88,7 +89,7 @@ async def test_synaptic_self_learning_and_rem_dream_notebook(tmp_path):
     assert "Мне снилось" in res1["dream"]["thought"]
     assert captured_prompts and BASE_IDENTITY in captured_prompts[0][1]
 
-    diary_entries = CreativeDiary(diary_db).recent(limit=5)
+    diary_entries = CreativeDiary(dummy_mem).recent(limit=5)
     assert len(diary_entries) == 1
     assert diary_entries[0]["theme"] == "сон и утренняя заметка"
 
@@ -159,7 +160,7 @@ async def test_rem_one_dream_per_night_force_respects_claim_and_overwrite_recomp
         return "Мне снилось, что автобус на Свеавеген остановился прямо у тёплого прибоя в Унаватуне, а в мокром блокноте осталась одна честная строчка про дом, воду и свет."
 
     night_ts = datetime(2026, 11, 23, 2, 30, tzinfo=timezone.utc)  # 03:30 Europe/Stockholm
-    mem = SimpleNamespace(db_path=diary_db)
+    mem = PersistentMemory(db_path=diary_db)
     core = _Core()
 
     # 1) Два КОНКУРЕНТНЫХ non-force запуска -> ровно один сон (INSERT OR IGNORE claim).
@@ -168,15 +169,15 @@ async def test_rem_one_dream_per_night_force_respects_claim_and_overwrite_recomp
         maybe_run_nightly_rem_consolidation(mem, core, scope_id=scope, now=night_ts, generate_fn=_gen),
     )
     assert len([x for x in r if x]) == 1, f"гонка REM: {r}"
-    assert len(CreativeDiary(diary_db).recent(limit=10)) == 1
+    assert len(CreativeDiary(mem).recent(limit=10)) == 1
 
     # 2) force=True уважает DB-claim: чистим in-memory (симуляция свежего процесса) -> всё равно no-op.
     bcr._COMPLETED_REM_NIGHTS.clear()
     rf = await maybe_run_nightly_rem_consolidation(mem, core, scope_id=scope, now=night_ts, force=True, generate_fn=_gen)
     assert rf is None
-    assert len(CreativeDiary(diary_db).recent(limit=10)) == 1
+    assert len(CreativeDiary(mem).recent(limit=10)) == 1
 
     # 3) overwrite=True -> явный пересчёт: второй сон дописывается.
     ro = await maybe_run_nightly_rem_consolidation(mem, core, scope_id=scope, now=night_ts, overwrite=True, generate_fn=_gen)
     assert ro is not None
-    assert len(CreativeDiary(diary_db).recent(limit=10)) == 2
+    assert len(CreativeDiary(mem).recent(limit=10)) == 2

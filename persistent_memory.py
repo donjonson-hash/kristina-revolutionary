@@ -142,6 +142,45 @@ class PersistentMemory:
                 person_id INTEGER NOT NULL
             )
         """)
+
+        # Stage C: журнал операций над персонами (контракт IdentityGraphReader:
+        # SELECT person_id, op, created_at ... ORDER BY id DESC; COUNT(*) WHERE op=).
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS person_op_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                person_id INTEGER NOT NULL,
+                op TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_person_op_log_person ON person_op_log(person_id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_person_op_log_op ON person_op_log(op)"
+        )
+
+        # Stage C: бывшие raw-sqlite фичи теперь живут в общем сторе.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS creative_diary (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                theme TEXT NOT NULL,
+                thought TEXT NOT NULL,
+                mood TEXT NOT NULL,
+                state_json TEXT NOT NULL,
+                published_at TEXT,
+                publish_target TEXT
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS telegram_proactive_history (
+                chat_id INTEGER PRIMARY KEY CHECK (chat_id > 0),
+                last_proactive_at TEXT,
+                recent_messages_json TEXT NOT NULL DEFAULT '[]'
+            )
+        """)
+
         self._migrate_identity(conn)
         self._apply_ttl()
         

@@ -18,10 +18,19 @@ Invariants (review 2026-11-30):
 - Reconciliation line: ``table | rows | sqlite_sha256 | pg_sha256 | MATCH``;
   any mismatch exits non-zero. ``--dry-run`` writes nothing.
 
+- ``--tables t1,t2`` limits the run to an exact subset of store tables
+  (validated against the schema). Stage C safety invariant: on production
+  the Stage-B tables already live in PG and are AHEAD of the SQLite file,
+  while creative_diary / telegram_proactive_history kept writing to SQLite —
+  a full run would overwrite live PG rows through ON CONFLICT DO UPDATE.
+  The filtered run copies/verifies ONLY the named tables, runs setval only
+  for their serial columns, and never touches rows of the others.
+
 Usage:
     python scripts/migrate_sqlite_to_pg.py --dry-run
     python scripts/migrate_sqlite_to_pg.py
     python scripts/migrate_sqlite_to_pg.py --verify-only
+    python scripts/migrate_sqlite_to_pg.py --tables creative_diary,telegram_proactive_history
 """
 
 import argparse
@@ -46,6 +55,7 @@ LOGICAL_FK: Dict[str, Sequence[str]] = {
     "session_persons": ("persons",),
     "cognitive_interests": ("messages",),
     "dialogue_events": ("messages",),
+    "person_op_log": ("persons",),
 }
 
 _TIMESTAMP = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(\.\d+)?$")
@@ -168,8 +178,13 @@ def _copy_table(facade: PGSyncFacade, table: str, columns: Sequence[str],
             conn.execute(statement, tuple(row))
 
 
-def _reset_serials(facade: PGSyncFacade) -> List[str]:
-    """setval every serial column (id, person_id, rowid) to MAX + 1."""
+def _reset_serials(facade: PGSyncFacade,
+                   only: Optional[set] = None) -> List[str]:
+    """setval every serial column (id, person_id, rowid) to MAX + 1.
+
+    ``only`` narrows the reset to the given tables: a ``--tables`` run must
+    not realign sequences of tables it did not migrate.
+    """
     reset: List[str] = []
     with facade.transaction() as conn:
         serials = conn.execute(
@@ -178,6 +193,8 @@ def _reset_serials(facade: PGSyncFacade) -> List[str]:
         ).fetchall()
         for row in serials:
             table, column = row[0], row[1]
+            if only is not None and table not in only:
+                continue
             conn.execute(
                 f"SELECT setval(pg_get_serial_sequence(?, ?), "
                 f"(SELECT COALESCE(MAX({_quote(column)}), 0) + 1 FROM {_quote(table)}), false)",
@@ -188,16 +205,36 @@ def _reset_serials(facade: PGSyncFacade) -> List[str]:
 
 
 def run(sqlite_path: str, dsn: str, *, dry_run: bool = False,
-        verify_only: bool = False) -> Tuple[List[Tuple[str, int, str, str, str]], bool]:
-    """Copy/verify all tables; returns (report rows, all_matched)."""
+        verify_only: bool = False,
+        tables: Optional[Sequence[str]] = None,
+        ) -> Tuple[List[Tuple[str, int, str, str, str]], bool]:
+    """Copy/verify all (or the selected) tables; returns (report rows, ok).
+
+    ``tables`` restricts the run to an exact subset of store tables and is
+    validated against the schema; the report and setval then cover strictly
+    that subset and no row outside it is written.
+    """
     src = sqlite3.connect(sqlite_path)
     report: List[Tuple[str, int, str, str, str]] = []
     ok = True
     try:
         order = topo_order(src)
         owned = set(store_tables())
-        skipped = [table for table in order if table not in owned]
-        order = [table for table in order if table in owned]
+        selected: Optional[List[str]] = None
+        if tables is not None:
+            selected = list(dict.fromkeys(tables))
+            unknown = [name for name in selected if name not in owned]
+            if unknown:
+                raise ValueError(
+                    f"unknown tables: {sorted(unknown)}; "
+                    f"known store tables: {sorted(owned)}")
+        if selected is not None:
+            wanted = set(selected)
+            order = [table for table in order if table in wanted]
+            skipped: List[str] = []
+        else:
+            skipped = [table for table in order if table not in owned]
+            order = [table for table in order if table in owned]
         facade: Optional[PGSyncFacade] = None
         if not dry_run:
             facade = PGSyncFacade(dsn)
@@ -251,7 +288,8 @@ def run(sqlite_path: str, dsn: str, *, dry_run: bool = False,
                 ok = ok and match == "MATCH"
                 report.append((table, len(rows), sqlite_digest, pg_digest, match))
             if facade is not None and not verify_only:
-                for entry in _reset_serials(facade):
+                only = set(selected) if selected is not None else None
+                for entry in _reset_serials(facade, only=only):
                     report.append(("*setval " + entry, 0, "-", "-", "DONE"))
         finally:
             if facade is not None:
@@ -279,12 +317,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         or os.getenv("DATABASE_URL") or "")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument(
+        "--tables", default=None,
+        help="comma-separated subset of store tables to migrate/verify "
+             "(e.g. creative_diary,telegram_proactive_history)")
     args = parser.parse_args(argv)
     if not args.dsn:
         print("ERROR: no DSN (KRISTINA_DATABASE_URL / DATABASE_URL or --dsn)")
         return 2
-    report, ok = run(args.sqlite, args.dsn, dry_run=args.dry_run,
-                     verify_only=args.verify_only)
+    tables = (
+        [name.strip() for name in args.tables.split(",") if name.strip()]
+        if args.tables else None
+    )
+    try:
+        report, ok = run(args.sqlite, args.dsn, dry_run=args.dry_run,
+                         verify_only=args.verify_only, tables=tables)
+    except ValueError as exc:
+        print(f"ERROR: {exc}")
+        return 2
     print("table | rows | sqlite_sha256 | pg_sha256 | result")
     for table, rows, left, right, result in report:
         print(f"{table} | {rows} | {left} | {right} | {result}")

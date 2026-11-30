@@ -73,14 +73,21 @@ if [ -z "$BRAIN_CORE_PIN" ]; then
     exit 1
 fi
 venv/bin/pip install --force-reinstall --no-deps -q "$BRAIN_CORE_PIN"
-venv/bin/python - <<'PY'
+PIN_TAG="${BRAIN_CORE_PIN##*@}"
+INSTALLED_REF="$(venv/bin/python - <<'PY'
 import glob
 import json
 
 files = sorted(glob.glob("venv/lib/*/site-packages/kristina_brain_core-*.dist-info/direct_url.json"))
 info = json.load(open(files[-1])) if files else {}
-print("brain-core installed ref:", info.get("vcs_info", {}).get("requested_revision", "UNKNOWN (no direct_url.json)"))
+print(info.get("vcs_info", {}).get("requested_revision", ""))
 PY
+)"
+echo "brain-core installed ref: ${INSTALLED_REF:-UNKNOWN (no direct_url.json)}"
+if [ "$INSTALLED_REF" != "$PIN_TAG" ]; then
+    echo "!!! brain-core ref mismatch: venv=${INSTALLED_REF:-<none>} pin=$PIN_TAG"
+    exit 1
+fi
 
 # --- 6. Конфигурация и права на БД/секреты ---
 if [ ! -f .env ]; then

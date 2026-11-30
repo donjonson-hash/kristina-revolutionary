@@ -5,6 +5,7 @@ import sqlite3
 
 import pytest
 
+from persistent_memory import PersistentMemory
 from creative_life import (
     CreativeDiary,
     CreativeLife,
@@ -28,7 +29,7 @@ async def fixed_generate(prompt, system_prompt):
 
 def make(tmp_path, generate=fixed_generate, clock=None):
     core = EmotionalCore(str(tmp_path / "state.db"), clock=clock or (lambda: DAY))
-    diary = CreativeDiary(str(tmp_path / "state.db"))
+    diary = CreativeDiary(PersistentMemory(str(tmp_path / "state.db")))
     return core, diary, CreativeLife(core, diary, generate, clock=clock or (lambda: DAY),
                                      choose_theme=lambda: "утро и кофе")
 
@@ -56,7 +57,7 @@ async def test_effect_is_persisted_and_diary_survives_restart(tmp_path):
     await life.express()
     restarted = EmotionalCore(str(tmp_path / "state.db"), clock=lambda: DAY)
     assert restarted.state["creativity"] == pytest.approx(core.state["creativity"])
-    assert len(CreativeDiary(str(tmp_path / "state.db")).recent()) == 1
+    assert len(CreativeDiary(PersistentMemory(str(tmp_path / "state.db"))).recent()) == 1
 
 
 async def test_provider_fallback_is_never_written_to_the_diary(tmp_path):
@@ -142,7 +143,7 @@ def test_night_cooldown_and_wanting_space_hold_the_impulse():
 
 
 def test_mark_published_is_idempotent(tmp_path):
-    diary = CreativeDiary(str(tmp_path / "d.db"))
+    diary = CreativeDiary(PersistentMemory(str(tmp_path / "d.db")))
     entry = diary.record(created_at=DAY, theme="музыка", thought=THOUGHT, emotional_state={"state": {}})
     assert diary.mark_published(entry, at=DAY, target="telegram_channel") is True
     assert diary.mark_published(entry, at=DAY, target="telegram_channel") is False
@@ -166,6 +167,9 @@ def heartbeat(tmp_path, monkeypatch):
     import bot
     core = EmotionalCore(str(tmp_path / "state.db"), clock=lambda: NOON)
     monkeypatch.setattr(bot, "emotional_core", core)
+    # Stage C: дневник живёт в общем сторе (router.memory) — изолируем его в tmp,
+    # иначе решения тика зависят от записей чужой/глобальной БД.
+    monkeypatch.setattr(bot.router, "_memory", PersistentMemory(str(tmp_path / "memory.db")))
     monkeypatch.setattr(bot, "active_chat_ids", set())
     monkeypatch.setattr(bot, "creative_life", None)
     monkeypatch.setattr(bot, "_creative_busy", False)
