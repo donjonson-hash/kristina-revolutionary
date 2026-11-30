@@ -56,6 +56,7 @@ LOGICAL_FK: Dict[str, Sequence[str]] = {
     "cognitive_interests": ("messages",),
     "dialogue_events": ("messages",),
     "person_op_log": ("persons",),
+    "messages_archive": ("messages",),
 }
 
 _TIMESTAMP = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(\.\d+)?$")
