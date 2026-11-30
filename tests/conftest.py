@@ -16,6 +16,13 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 # Тесты API не вызывают (process замокан) — достаточно фиктивного значения.
 os.environ.setdefault("DEEPSEEK_API_KEY", "test-key-not-real")
 
+
+@pytest.fixture(autouse=True)
+def isolated_store_env(monkeypatch):
+    """Тесты никогда не видят внешний PG DSN: выбор бэкенда стора явный."""
+    monkeypatch.delenv("KRISTINA_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
 @pytest.fixture(autouse=True)
 def isolated_emotional_singleton(tmp_path, monkeypatch):
     """Never let tests open or mutate the real character's state database."""
