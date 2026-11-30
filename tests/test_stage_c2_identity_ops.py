@@ -196,3 +196,13 @@ def test_person_proactive_slot_prevents_double_ping(memory):
     claim_b2 = store.claim_proactive(chat_b, now=after_window, slot_id=slot,
                                      slot_window_minutes=120)
     assert claim_b2 is not None
+
+
+def test_purge_matching_rejects_unlisted_table(tmp_path):
+    import pytest
+    from persistent_memory import PersistentMemory
+
+    mem = PersistentMemory(str(tmp_path / "guard.db"))
+    conn = mem._get_connection()
+    with pytest.raises(ValueError, match="not allowed"):
+        mem._purge_matching(conn, "person_op_log", ["user_1"])
