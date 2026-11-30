@@ -67,15 +67,30 @@ KRISTINA_DATABASE_URL='postgresql://...' \
 ## 4. Переключение прод-процесса
 
 1. Остановить сервис: `sudo systemctl stop kristina-bot`.
-2. Сделать последний бэкап SQLite: `python deploy/backup_state.py`
-   (или `cp kristina_memory.db kristina_memory.db.$(date +%F-%H%M)`).
+2. Финальный бэкап: датированная КОПИЯ `kristina_memory.db.<timestamp>`
+   с `chmod 444` СТРОГО на копию (хранить >= 48ч). Рабочий
+   `kristina_memory.db` остаётся rw (`600`, владелец `kristina`): на нём
+   продолжают писать raw-модули creative_diary / telegram_proactive_history
+   и права `444` дали бы им `readonly database`.
 3. Прогнать миграцию (шаг 3), дождаться `RESULT: OK`.
-4. Прописать в env сервиса `KRISTINA_DATABASE_URL=postgresql://...`
-   (systemd unit: `EnvironmentFile=/etc/kristina/env`).
+4. Прописать `KRISTINA_DATABASE_URL=postgresql://...` в
+   `/opt/kristina-revolutionary/.env` — это фактический env-файл сервиса
+   (python-dotenv из bot.py; systemd-юнит без EnvironmentFile), `chmod 600`,
+   владелец `kristina:kristina`, запись идемпотентная без дублей строк.
+   Тот же DSN как `BRAIN_IDENTITY_DATABASE_URL` — в
+   `/opt/kristina-revolutionary/.observatory.env` (`chmod 600`), затем
+   ОБЯЗАТЕЛЬНО `systemctl restart kristina-observatory`:
+   `build_identity_reader()` открывается один раз на старте процесса.
 5. `sudo systemctl start kristina-bot` и проверить:
+   - бэкенд: коннекты процесса к `127.0.0.1:5432` и `pg_stat_activity`;
    - логи: `✅ База данных готова: PostgreSQL`;
    - диалог в Telegram: ответ, повторный запрос не дублирует реплику;
    - `python scripts/migrate_sqlite_to_pg.py --verify-only` → `RESULT: OK`.
+
+Примечание о логах: python пишет в journald блок-буфером — строки старта
+могут всплывать только при остановке процесса (замерено 2026-11-30).
+Для немедленных логов рекомендуется `PYTHONUNBUFFERED=1`
+(`Environment=PYTHONUNBUFFERED=1` в юните или export в env-файле).
 
 ## 5. Откат
 
