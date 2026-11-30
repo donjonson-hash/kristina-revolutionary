@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from database import dialect  # noqa: E402
 from database.pg_sync_facade import PGSyncFacade  # noqa: E402
-from database.schema_pg import create_all  # noqa: E402
+from database.schema_pg import create_all, store_tables  # noqa: E402
 
 # Logical FK edges absent from the SQLite DDL (no REFERENCES declared there).
 LOGICAL_FK: Dict[str, Sequence[str]] = {
@@ -195,6 +195,9 @@ def run(sqlite_path: str, dsn: str, *, dry_run: bool = False,
     ok = True
     try:
         order = topo_order(src)
+        owned = set(store_tables())
+        skipped = [table for table in order if table not in owned]
+        order = [table for table in order if table in owned]
         facade: Optional[PGSyncFacade] = None
         if not dry_run:
             facade = PGSyncFacade(dsn)
@@ -255,6 +258,16 @@ def run(sqlite_path: str, dsn: str, *, dry_run: bool = False,
                 facade.close()
     finally:
         src.close()
+    # таблицы вне схемы стора пишутся raw-sqlite3-модулями и остаются на SQLite
+    for table in skipped:
+        probe = sqlite3.connect(sqlite_path)
+        try:
+            count = probe.execute(
+                f"SELECT COUNT(*) FROM {_quote(table)}").fetchone()[0]
+        finally:
+            probe.close()
+        report.append((table + " (skipped: sqlite-side feature)", count,
+                       "-", "-", "SKIPPED"))
     return report, ok
 
 

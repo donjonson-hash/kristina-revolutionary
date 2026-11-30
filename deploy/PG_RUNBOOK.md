@@ -11,6 +11,10 @@
   `postgresql://user:pass@host:5432/dbname`.
 - Мозг (kristina_state.db, brain-core) остаётся на SQLite — Stage B его не
   трогает.
+- Таблицы `creative_diary` и `telegram_proactive_history` в
+  kristina_memory.db пишутся raw-sqlite3-модулями (creative_life,
+  brain_core_runtime) и остаются на SQLite: мигратор помечает их SKIPPED,
+  их данные в PG не копируются (копии бы расходились с писателями).
 - Скоупинг мозга (identity_scope): интеракции → `person:{person_id}`,
   аноним/гость → `person:anon` (Leaky Bucket), сон/REM/фоновые тики →
   `kristina:core`.

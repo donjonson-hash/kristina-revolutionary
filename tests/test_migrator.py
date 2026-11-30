@@ -196,6 +196,41 @@ def test_dry_run_writes_nothing(tmp_path):
         assert tables == 0
 
 
+def test_store_tables_scope():
+    from database.schema_pg import store_tables
+    names = store_tables()
+    assert "messages" in names and "dialogue_proactive_claims" in names
+    assert "creative_diary" not in names
+    assert len(names) == 14
+
+
+def test_sqlite_side_feature_tables_are_skipped(tmp_path):
+    """raw-sqlite3 фичи (creative_diary и т.п.) не уезжают в PG."""
+    dsn = require_dsn()
+    reset_schema(dsn)
+    db_path = _build_sqlite(tmp_path)
+    src = sqlite3.connect(str(db_path))
+    src.execute("CREATE TABLE creative_diary (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " created_at TEXT NOT NULL, theme TEXT NOT NULL, thought TEXT NOT NULL,"
+                " mood TEXT NOT NULL, state_json TEXT NOT NULL, published_at TEXT,"
+                " publish_target TEXT)")
+    src.execute("INSERT INTO creative_diary (created_at, theme, thought, mood, state_json)"
+                " VALUES ('2026-11-30T10:00:00', 't', 't', 'm', '{}')")
+    src.commit()
+    src.close()
+    report, ok = migrator.run(str(db_path), dsn)
+    assert ok
+    skipped = [row for row in report if row[4] == "SKIPPED"]
+    assert any(row[0].startswith("creative_diary") for row in skipped)
+
+    import psycopg
+    with psycopg.connect(dsn) as conn:
+        tables = [row[0] for row in conn.execute(
+            "SELECT table_name FROM information_schema.tables"
+            " WHERE table_schema = 'public'")]
+    assert "creative_diary" not in tables
+
+
 def test_cli_exit_codes(tmp_path):
     dsn = require_dsn()
     reset_schema(dsn)

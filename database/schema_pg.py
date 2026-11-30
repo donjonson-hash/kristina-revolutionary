@@ -19,7 +19,7 @@ plus the ``init_tables`` of ``intention_cycle`` / ``dialogue_state`` /
 the migrator aligns the sequences with ``setval``.
 """
 
-from typing import Any, Sequence
+from typing import Any, List, Sequence
 
 # SQLite CURRENT_TIMESTAMP renders UTC as "YYYY-MM-DD HH:MM:SS".
 _SQLITE_NOW = "(to_char((now() AT TIME ZONE 'utc'), 'YYYY-MM-DD HH24:MI:SS'))"
@@ -119,6 +119,26 @@ DDL: Sequence[str] = (
         last_user_at TEXT NOT NULL, next_opportunity_at TEXT NOT NULL
     )""",
 )
+
+
+def store_tables() -> List[str]:
+    """Table names owned by the store schema (memory DB core).
+
+    The production kristina_memory.db also carries raw-sqlite feature tables
+    (creative_diary via creative_life.CreativeDiary, telegram_proactive_history
+    via brain_core_runtime) written through direct sqlite3 connections — they
+    stay on the SQLite side and are excluded from the PostgreSQL migration.
+    """
+    names = []
+    for statement in DDL:
+        head = statement.lstrip().split()
+        if head[0].upper() == "CREATE" and head[1].upper() == "TABLE":
+            # CREATE TABLE [IF NOT EXISTS] <name> ( ... )
+            idx = 5 if head[2].upper() == "IF" else 2
+            name = head[idx].rstrip("(")
+            if name not in names:
+                names.append(name)
+    return names
 
 
 def create_all(conn: Any) -> None:
