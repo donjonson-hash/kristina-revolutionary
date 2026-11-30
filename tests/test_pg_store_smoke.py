@@ -97,6 +97,50 @@ def test_telegram_preferences_upsert(pg_memory):
     assert restored["users"][606] is False
 
 
+def _seed_completed_intention(memory, session, intention_id="itest-1"):
+    from datetime import datetime, timezone
+    now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+    memory.save_exchange(session, "сохрани интерес", "запомню", channel="telegram")
+    conn = memory._get_connection()
+    row = conn.execute("SELECT id FROM messages WHERE session_id = ? AND role = 'user'",
+                       (session,)).fetchone()
+    conn.execute(
+        "INSERT INTO agent_intentions (id, session_id, source_message_id,"
+        " research_source_message_id, status, created_at, due_at, updated_at)"
+        " VALUES (?, ?, ?, 0, 'completed', ?, ?, ?)",
+        (intention_id, session, row[0], now.isoformat(), now.isoformat(),
+         now.isoformat()))
+    conn.commit()
+    return intention_id
+
+
+def test_pending_emotion_both_branches(pg_memory):
+    """42P18-регресс: оба ветвления pending_emotion живы на PG (ревью #106)."""
+    from intention_cycle import IntentionStore
+    identifier = _seed_completed_intention(pg_memory, '["telegram", "200", "608"]')
+    store = IntentionStore(pg_memory)
+    found = store.pending_emotion()
+    assert found is not None and found["id"] == identifier
+    found2 = store.pending_emotion(identifier)
+    assert found2 is not None and found2["id"] == identifier
+    assert store.pending_emotion("no-such-id") is None
+
+
+def test_pending_emotion_sqlite_twin(tmp_path):
+    """Тот же контракт на SQLite: ветвление не должно зависеть от бэкенда."""
+    from intention_cycle import IntentionStore
+    from persistent_memory import PersistentMemory
+    memory = PersistentMemory(db_path=str(tmp_path / "memory.db"))
+    try:
+        identifier = _seed_completed_intention(memory, '["telegram", "200", "609"]')
+        store = IntentionStore(memory)
+        assert (store.pending_emotion() or {})["id"] == identifier
+        assert (store.pending_emotion(identifier) or {})["id"] == identifier
+        assert store.pending_emotion("no-such-id") is None
+    finally:
+        memory.close()
+
+
 def test_intention_claim_and_work_budget(pg_memory):
     from intention_cycle import IntentionStore
     now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)

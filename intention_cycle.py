@@ -270,10 +270,18 @@ class IntentionStore:
                 'observed_at': stamp(now)}
 
     def pending_emotion(self, identifier=None):
-        row = self.memory._get_connection().execute("""SELECT a.* FROM agent_intentions a
+        # Два явных запроса вместо (? IS NULL OR a.id=?): нетипизированный
+        # параметр в IS NULL PG отвечает SQLSTATE 42P18 (IndeterminateDatatype),
+        # SQLite такой запрос терпит — замерено на проде 2026-11-30.
+        conn = self.memory._get_connection()
+        base = """SELECT a.* FROM agent_intentions a
             JOIN messages m ON m.id=a.source_message_id AND m.session_id=a.session_id AND m.role='user'
-            WHERE a.status='completed' AND a.emotion_applied=0 AND (? IS NULL OR a.id=?)
-            ORDER BY a.updated_at LIMIT 1""", (identifier, identifier)).fetchone()
+            WHERE a.status='completed' AND a.emotion_applied=0"""
+        if identifier is None:
+            row = conn.execute(base + " ORDER BY a.updated_at LIMIT 1").fetchone()
+        else:
+            row = conn.execute(base + " AND a.id=? ORDER BY a.updated_at LIMIT 1",
+                               (identifier,)).fetchone()
         return self.decode(row)
 
     def acknowledge_emotion(self, identifier):
