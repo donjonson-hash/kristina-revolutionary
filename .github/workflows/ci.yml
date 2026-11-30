@@ -63,8 +63,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          # psycopg[binary]: у раннера нет гарантированного libpq
-          pip install -r requirements.txt pytest pytest-asyncio "psycopg[binary]"
+          pip install -r requirements.txt pytest pytest-asyncio
 
       - name: Run tests
         run: python -m pytest tests/ -v

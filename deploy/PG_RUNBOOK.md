@@ -26,6 +26,12 @@
 DSN `postgresql://...` валиден для обоих драйверов. Пул открывается с
 `statement_timeout=5000` и `lock_timeout=2000` (мс).
 
+Связка с Neuro Studio: `brain_core_runtime` при инициализации
+пробрасывает `KRISTINA_DATABASE_URL` в `BRAIN_IDENTITY_DATABASE_URL`,
+если последний не задан явно — иначе `IdentityGraphReader` (v1.5.1)
+после переключения стора остался бы смотреть в старый SQLite.
+Явный `BRAIN_IDENTITY_DATABASE_URL` имеет приоритет.
+
 ## 3. Миграция данных
 
 ```bash

@@ -156,6 +156,53 @@ def test_lock_timeout_blocks_second_writer():
         facade.close()
 
 
+def test_commit_failure_still_returns_connection(monkeypatch):
+    """Слот пула возвращается даже если commit() бросает (ревью PR 103)."""
+    import psycopg
+    dsn = require_dsn()
+    reset_schema(dsn)
+    from database.pg_sync_facade import PGSyncFacade
+    facade = PGSyncFacade(dsn, max_size=1)
+    facade.open(wait=True)
+    returned = []
+    original_putconn = facade._pool.putconn
+
+    def counting_putconn(conn, *args, **kwargs):
+        returned.append(conn)
+        return original_putconn(conn, *args, **kwargs)
+
+    facade._pool.putconn = counting_putconn
+
+    def broken_commit(self):
+        raise psycopg.OperationalError("simulated commit failure")
+
+    monkeypatch.setattr(psycopg.Connection, "commit", broken_commit)
+    try:
+        conn = facade.connection()
+        conn.execute("BEGIN IMMEDIATE")
+        with pytest.raises(psycopg.OperationalError):
+            conn.commit()
+        assert returned, "putconn must run even when commit fails"
+    finally:
+        facade.close()
+
+
+def test_literal_percent_without_params_roundtrips():
+    """psycopg v3 не разэкранирует %% без параметров: литеральный % цел."""
+    dsn = require_dsn()
+    reset_schema(dsn)
+    from database.pg_sync_facade import PGSyncFacade
+    facade = PGSyncFacade(dsn)
+    facade.open(wait=True)
+    try:
+        with facade.transaction() as conn:
+            assert conn.execute("SELECT '100%'").fetchone()[0] == "100%"
+            # с params конвертация удваивает % и psycopg разэкранирует обратно
+            assert conn.execute("SELECT ? || '100%'", ("a",)).fetchone()[0] == "a100%"
+    finally:
+        facade.close()
+
+
 def test_reads_release_connections():
     dsn = require_dsn()
     reset_schema(dsn)

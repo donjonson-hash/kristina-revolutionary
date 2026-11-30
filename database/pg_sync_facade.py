@@ -168,19 +168,30 @@ class Connection:
         )
 
     def commit(self) -> None:
-        if self._raw is not None:
+        if self._raw is None:
+            return
+        try:
             self._raw.commit()
+        finally:
+            # слот пула возвращается даже если commit бросил
+            # (OperationalError/timeout) — иначе putconn() никогда не вызовется
             self._release()
 
     def rollback(self) -> None:
-        if self._raw is not None:
+        if self._raw is None:
+            return
+        try:
             self._raw.rollback()
+        finally:
             self._release()
 
     def close(self) -> None:
-        if self._raw is not None:
+        if self._raw is None:
+            return
+        try:
             if self._write_open:
                 self._raw.rollback()
+        finally:
             self._release()
 
     def __enter__(self) -> "Connection":
@@ -224,9 +235,15 @@ class Connection:
         return self._run(raw, sql, params)
 
     def _run(self, raw: Any, sql: str, params: Optional[Sequence[Any]]) -> _Result:
-        converted = dialect.to_psycopg(sql)
+        if params is None:
+            # psycopg v3 НЕ разэкранирует %% без параметров: без биндинга SQL
+            # уходит как есть, иначе литеральный % превратился бы в %%
+            converted, bound = sql, None
+        else:
+            converted = dialect.to_psycopg(sql)
+            bound = tuple(params)
         with raw.cursor(row_factory=tuple_row) as cur:
-            cur.execute(converted, tuple(params) if params is not None else None)
+            cur.execute(converted, bound)
             rows: List[Any] = []
             names = [column.name for column in (cur.description or ())]
             if cur.description is not None:
@@ -243,10 +260,10 @@ class Connection:
         try:
             return holder._run(holder._checkout(), sql, params)
         finally:
-            # закрыть implicit read-транзакцию до возврата коннекта в пул
-            if holder._raw is not None:
-                holder._raw.commit()
-            holder._release()
+            # rollback вместо commit: при ошибке транзакции (например,
+            # statement_timeout на fetch) commit бросил бы и слот пула утёк;
+            # holder.rollback() гарантирует _release() в своём finally
+            holder.rollback()
 
     def _pragma_table_info(self, table: str) -> _Result:
         """Shape ``PRAGMA table_info`` output from information_schema.
