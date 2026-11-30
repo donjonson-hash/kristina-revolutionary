@@ -67,9 +67,9 @@ venv/bin/pip install -r requirements.txt -q
 # код (замер 2026-11-24: пины v1.2.1 и v1.2.2 не долетали до venv — в проде
 # оставался brain-core v1.2.0 со сломанным /openapi.json). Печатаем реф,
 # чтобы расхождение было видно в логе деплоя, а не по curl-пробам.
-BRAIN_CORE_PIN="$(grep -E '^kristina-brain-core\s*@' requirements.txt || true)"
+BRAIN_CORE_PIN="$(grep '^kristina-brain-core' requirements.txt | grep ' @' | head -n1 || true)"
 if [ -z "$BRAIN_CORE_PIN" ]; then
-    echo "!!! В requirements.txt нет строки 'kristina-brain-core @ ...' — проверьте пин."
+    echo "!!! В requirements.txt нет строки 'kristina-brain-core[extra] @ ...' — проверьте пин."
     exit 1
 fi
 venv/bin/pip install --force-reinstall --no-deps -q "$BRAIN_CORE_PIN"
