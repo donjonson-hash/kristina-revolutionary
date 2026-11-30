@@ -22,6 +22,7 @@ import aiohttp
 from dotenv import load_dotenv
 
 from kristina_brain import Appraisal, AsyncSQLiteStateStore, BrainEngine
+from identity_scope import ANON_SCOPE, SOMA_SCOPE
 
 load_dotenv()
 
@@ -221,7 +222,7 @@ class SelfLearningAgent:
 
     async def record_dialogue_feedback(
         self,
-        scope_id: str = "default",
+        scope_id: str = ANON_SCOPE,
         *,
         reaction: str = "curiosity",
         intensity: float = 0.6,
@@ -267,7 +268,7 @@ class SelfLearningAgent:
 
     async def consolidate_sleep(
         self,
-        scope_id: str = "default",
+        scope_id: str = SOMA_SCOPE,
         *,
         explicit_reward: Optional[float] = None,
     ) -> Dict[str, Any]:

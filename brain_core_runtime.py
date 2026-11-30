@@ -12,6 +12,8 @@ import json
 import logging
 import os
 import sqlite3
+
+from identity_scope import SOMA_SCOPE
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -218,7 +220,7 @@ async def maybe_run_nightly_rem_consolidation(
     memory: Any,
     emotional_core_obj: Any,
     *,
-    scope_id: str = "default",
+    scope_id: str = SOMA_SCOPE,
     now: Optional[datetime] = None,
     force: bool = False,
     generate_fn: Optional[Callable[[str, str], Any]] = None,
