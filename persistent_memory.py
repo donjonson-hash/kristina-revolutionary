@@ -30,6 +30,22 @@ def parse_account(session_id) -> Optional[tuple]:
         return ("web", session_id[5:])
     return None
 
+_PURGEABLE_PERSON_TABLES = (
+    "messages",
+    "messages_archive",
+    "cognitive_interests",
+    "sessions",
+    "dialogue_states",
+    "dialogue_events",
+    "dialogue_proactive_claims",
+    "agent_intentions",
+    "telegram_user_preferences",
+    "telegram_session_preferences",
+    "telegram_private_chats",
+    "telegram_proactive_history",
+)
+
+
 class PersistentMemory:
     """Синхронное хранилище диалогов: SQLite (по умолчанию) или PostgreSQL.
 
@@ -384,21 +400,27 @@ class PersistentMemory:
         return {"status": "linked", "person_id": source, "merged_person_id": target[0]}
 
     def _purge_matching(self, conn, table: str, values: List[str]) -> int:
-        """DELETE по session_id/user_id/chat_id с проверкой колонок (PRAGMA)."""
+        """DELETE по session_id/user_id/chat_id строго по белому списку таблиц."""
+        if table not in _PURGEABLE_PERSON_TABLES:
+            raise ValueError(f"Table {table!r} is not allowed in _purge_matching")
         if not values:
             return 0
-        cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
-        marks = ",".join("?" * len(values))
-        deleted = 0
-        for key in ("session_id", "user_id", "chat_id"):
-            if key in cols:
-                # CAST(... AS TEXT): смешанные session/user/chat значения в одном
-                # списке; SQLite сравнивает нестрого, PG бросает bigint-ошибку
-                deleted += conn.execute(
-                    f"DELETE FROM {table} WHERE CAST({key} AS TEXT) IN ({marks})",
-                    tuple(values)
-                ).rowcount
-        return deleted
+        marks = ",".join("?" for _ in values)
+        for allowed_table in _PURGEABLE_PERSON_TABLES:
+            if allowed_table != table:
+                continue
+            cols = [r[1] for r in conn.execute(f"PRAGMA table_info({allowed_table})")]
+            deleted = 0
+            for key in ("session_id", "user_id", "chat_id"):
+                if key in cols:
+                    # CAST(... AS TEXT): смешанные session/user/chat значения в одном
+                    # списке; SQLite сравнивает нестрого, PG бросает bigint-ошибку
+                    deleted += conn.execute(
+                        f"DELETE FROM {allowed_table} WHERE CAST({key} AS TEXT) IN ({marks})",
+                        tuple(values),
+                    ).rowcount
+            return deleted
+        return 0
 
     def forget_person(self, session_id: str, confirmed: bool = False) -> Dict:
         """«Забудь меня»: полное удаление данных человека (Фаза 3).
@@ -432,11 +454,7 @@ class PersistentMemory:
             # Stage C2: все таблицы с данными персоны, включая архив и
             # проактивную историю; person_op_log НЕ трогаем — остаётся только
             # обезличенная запись op='forgetme' с числовым person_id.
-            for table in ("messages", "messages_archive", "cognitive_interests",
-                          "sessions", "dialogue_states", "dialogue_events",
-                          "dialogue_proactive_claims", "agent_intentions",
-                          "telegram_user_preferences", "telegram_session_preferences",
-                          "telegram_private_chats", "telegram_proactive_history"):
+            for table in _PURGEABLE_PERSON_TABLES:
                 deleted[table] = self._purge_matching(conn, table, values)
             deleted["session_persons"] = conn.execute(
                 "DELETE FROM session_persons WHERE person_id = ?", (person_id,)).rowcount
