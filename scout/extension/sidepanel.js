@@ -16,7 +16,7 @@ function go(id) {
 function renderChips() {
   const box = document.getElementById("chips");
   if (!box) return;
-  box.innerHTML = "";
+  box.replaceChildren();
   const source = probedTopics.length ? probedTopics : SUGGESTED_TOPICS;
   for (const t of source) {
     const el = document.createElement("button");
@@ -96,11 +96,6 @@ const TAGS = {
   action: ["💡 Действие", "action"],
 };
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, char =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
-}
-
 async function renderDigest() {
   const profile = await storage.getProfile();
   if (!profile.onboarded) { renderChips(); go("step1"); return; }
@@ -109,26 +104,58 @@ async function renderDigest() {
   const box = document.getElementById("digestContent");
   go("digest");
   if (!digests || !digests.length) {
-    box.innerHTML = '<p class="empty">Дайджестов пока нет — нажми «Проверить сейчас».</p>';
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "Дайджестов пока нет — нажми «Проверить сейчас».";
+    box.replaceChildren(empty);
     return;
   }
   const d = digests[0];
-  box.innerHTML = '<p class="meta">Последний: ' + new Date(d.createdAt).toLocaleString("ru-RU") +
-    ' · ниша: ' + escapeHtml(d.profile?.niche || "профиль старого дайджеста не сохранён") + '</p>';
+  const meta = document.createElement("p");
+  meta.className = "meta";
+  const niche = d.profile?.niche || "профиль старого дайджеста не сохранён";
+  meta.textContent = "Последний: " + new Date(d.createdAt).toLocaleString("ru-RU") + " · ниша: " + niche;
+  box.replaceChildren(meta);
   for (const [key, [title, cls]] of Object.entries(TAGS)) {
     const items = d.sections[key] || [];
     const sec = document.createElement("div");
     sec.className = "section";
-    sec.innerHTML = '<span class="tag ' + cls + '">' + title + '</span>';
+    const tag = document.createElement("span");
+    tag.className = "tag " + cls;
+    tag.textContent = title;
+    sec.appendChild(tag);
     if (key === "action") {
       const text = typeof items === "string" ? items : (items[0] ? items[0].title : "—");
-      sec.innerHTML += '<div class="card"><p>' + escapeHtml(text) + '</p></div>';
+      const card = document.createElement("div");
+      card.className = "card";
+      const p = document.createElement("p");
+      p.textContent = String(text ?? "");
+      card.appendChild(p);
+      sec.appendChild(card);
     } else {
       for (const it of items) {
+        const card = document.createElement("div");
+        card.className = "card";
+        const h3 = document.createElement("h3");
         const href = safeHttpUrl(it.url);
-        const url = href ? '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener noreferrer" style="color:#4a7dff;text-decoration:none">↗</a> ' : "";
+        if (href) {
+          const link = document.createElement("a");
+          link.href = href;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.style.color = "#4a7dff";
+          link.style.textDecoration = "none";
+          link.textContent = "↗";
+          h3.appendChild(link);
+          h3.appendChild(document.createTextNode(" "));
+        }
+        h3.appendChild(document.createTextNode(String(it.title ?? "")));
         const why = it.why || (it.source ? it.source + (it.score ? " · score: " + it.score : "") : "");
-        sec.innerHTML += '<div class="card"><h3>' + url + escapeHtml(it.title) + '</h3><p>' + escapeHtml(why) + '</p></div>';
+        const p = document.createElement("p");
+        p.textContent = String(why);
+        card.appendChild(h3);
+        card.appendChild(p);
+        sec.appendChild(card);
       }
     }
     box.appendChild(sec);

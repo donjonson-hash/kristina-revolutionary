@@ -69,4 +69,5 @@ test("manifest points at packaged classic worker and notification icon", () => {
   assert.ok(manifest.host_permissions.includes("http://127.0.0.1/*"));
   assert.ok(fs.existsSync(path.join(root, manifest.icons["128"])));
   assert.ok(!/\sonclick\s*=/.test(fs.readFileSync(path.join(root, "sidepanel.html"), "utf8")));
+  assert.ok(!/\.innerHTML\b/.test(fs.readFileSync(path.join(root, "sidepanel.js"), "utf8")));
 });
