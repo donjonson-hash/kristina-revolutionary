@@ -19,6 +19,10 @@ UPDATE_FIELDS = {
 }
 
 
+class DialogueUpdateError(ValueError):
+    """A static, PII-free dialogue-update rule rejection (safe to log verbatim)."""
+
+
 def _now(value=None):
     value = datetime.now(timezone.utc) if value is None else value
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
@@ -44,21 +48,21 @@ def validate_update(data, user_input):
     if data is None:
         return None
     if not isinstance(data, dict) or set(data) != UPDATE_FIELDS:
-        raise ValueError("Unexpected dialogue update fields")
+        raise DialogueUpdateError("Unexpected dialogue update fields")
     if not isinstance(user_input, str):
-        raise ValueError("Dialogue update requires current user text")
+        raise DialogueUpdateError("Dialogue update requires current user text")
     for field, limit in (("scene_label", 120), ("scene_quote", 240),
                          ("contact_quote", 240), ("answer_quote", 240)):
         if not isinstance(data[field], str) or len(data[field]) > limit:
-            raise ValueError("Invalid dialogue text")
+            raise DialogueUpdateError("Invalid dialogue text")
     if data["scene_action"] not in ("keep", "imagine", "end"):
-        raise ValueError("Unknown scene action")
+        raise DialogueUpdateError("Unknown scene action")
     if data["contact_action"] not in ("keep", "pause", "resume"):
-        raise ValueError("Unknown contact action")
+        raise DialogueUpdateError("Unknown contact action")
     answer_to = data["answer_to"]
     if answer_to is not None and (not isinstance(answer_to, str)
                                  or not re.fullmatch(r"q:[1-9][0-9]{0,18}", answer_to)):
-        raise ValueError("Invalid question reference")
+        raise DialogueUpdateError("Invalid question reference")
     for quote_field, active in (
         ("scene_quote", data["scene_action"] != "keep"),
         ("contact_quote", data["contact_action"] != "keep"),
@@ -67,14 +71,14 @@ def validate_update(data, user_input):
         quote = data[quote_field]
         if active:
             if not quote.strip() or quote not in user_input:
-                raise ValueError("Dialogue source is not from the current user message")
+                raise DialogueUpdateError("Dialogue source is not from the current user message")
         elif quote:
-            raise ValueError("Unused dialogue source quote")
+            raise DialogueUpdateError("Unused dialogue source quote")
     if data["scene_action"] == "imagine":
         if not data["scene_label"].strip():
-            raise ValueError("An imagined scene requires a label")
+            raise DialogueUpdateError("An imagined scene requires a label")
     elif data["scene_label"]:
-        raise ValueError("Only imagine can supply a scene label")
+        raise DialogueUpdateError("Only imagine can supply a scene label")
     return deepcopy(data)
 
 
@@ -105,7 +109,7 @@ def preview_user(state, update, user_input, now=None, source_message_id=None):
     if update["answer_to"] is not None:
         pending = result["pending_question"]
         if pending is None or pending["id"] != update["answer_to"]:
-            raise ValueError("Answer does not reference this session's open question")
+            raise DialogueUpdateError("Answer does not reference this session's open question")
         closed = dict(pending, status="answered", answer_quote=update["answer_quote"],
                       answer_source_message_id=source_message_id,
                       answered_at=timestamp.isoformat())
