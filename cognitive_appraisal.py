@@ -11,10 +11,14 @@ from ai_client import get_ai_client
 from conversation_context import format_conversation_history
 from emotional_core import STOCKHOLM
 from kristina_identity import build_system_prompt
-from dialogue_state import dialogue_context, preview_user, validate_update
+from dialogue_state import dialogue_context, preview_user, validate_update, DialogueUpdateError
 
 logger = logging.getLogger(__name__)
 REACTIONS = {"curiosity", "warmth", "concern", "frustration", "neutral"}
+
+
+class AppraisalValidationError(ValueError):
+    """A static, PII-free appraisal-parse rule rejection (safe to log verbatim)."""
 
 
 @dataclass(frozen=True)
@@ -30,34 +34,34 @@ class Appraisal:
     @classmethod
     def parse(cls, raw: str, user_input: str):
         if not isinstance(raw, str) or len(raw) > 4000:
-            raise ValueError("Appraisal is too large or not text")
+            raise AppraisalValidationError("Appraisal is too large or not text")
         data = json.loads(raw)
         fields = set(cls.__dataclass_fields__)
         if not isinstance(data, dict) or set(data) not in (fields, fields - {"dialogue"}):
-            raise ValueError("Unexpected appraisal fields")
+            raise AppraisalValidationError("Unexpected appraisal fields")
         if not isinstance(data["reaction"], str) or data["reaction"] not in REACTIONS:
-            raise ValueError("Unknown reaction")
+            raise AppraisalValidationError("Unknown reaction")
         intensity = data["intensity"]
         if type(intensity) not in (int, float) or not math.isfinite(intensity) or not 0 <= intensity <= 1:
-            raise ValueError("Invalid reaction intensity")
+            raise AppraisalValidationError("Invalid reaction intensity")
         if data["reaction"] == "neutral" and intensity != 0:
-            raise ValueError("Neutral reaction must have zero intensity")
+            raise AppraisalValidationError("Neutral reaction must have zero intensity")
         for name, limit in (("source_quote", 240), ("topic", 120), ("reflection", 400)):
             if not isinstance(data[name], str) or len(data[name]) > limit:
-                raise ValueError("Invalid appraisal text")
+                raise AppraisalValidationError("Invalid appraisal text")
         action = data["interest_action"]
         if not isinstance(action, str) or action not in {"keep", "replace", "clear"}:
-            raise ValueError("Unknown interest action")
+            raise AppraisalValidationError("Unknown interest action")
         quote = data["source_quote"]
         if quote and quote not in user_input:
-            raise ValueError("Source quote is not from the current user message")
+            raise AppraisalValidationError("Source quote is not from the current user message")
         if (data["reaction"] != "neutral" or action != "keep") and not quote.strip():
-            raise ValueError("Event requires a source quote")
+            raise AppraisalValidationError("Event requires a source quote")
         if action == "replace":
             if not data["topic"].strip() or not data["reflection"].strip():
-                raise ValueError("Interest requires a topic and reflection")
+                raise AppraisalValidationError("Interest requires a topic and reflection")
         elif data["topic"] or data["reflection"]:
-            raise ValueError("Only replace can supply a new interest")
+            raise AppraisalValidationError("Only replace can supply a new interest")
         data["dialogue"] = validate_update(data.get("dialogue"), user_input)
         return cls(**data)
 
@@ -161,6 +165,10 @@ async def assess_event(user_input, history, interest, now=None, dialogue=None):
         # Validate the reference against this conversation, before any effects.
         preview_user(dialogue, appraisal.dialogue, user_input, now or datetime.now(timezone.utc))
         return appraisal
+    except (AppraisalValidationError, DialogueUpdateError) as exc:
+        # Messages of these exceptions are static, PII-free rule codes; safe to log.
+        logger.warning("Event appraisal unavailable: %s: %s", type(exc).__name__, exc)
+        return None
     except Exception as exc:
         # Do not log model output or personal conversation text.
         logger.warning("Event appraisal unavailable: %s", type(exc).__name__)
