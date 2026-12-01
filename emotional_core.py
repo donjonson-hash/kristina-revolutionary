@@ -168,6 +168,10 @@ class EmotionalCore:
                             "INSERT OR REPLACE INTO emotional_state (id, payload) VALUES (1, ?)",
                             (json.dumps(self._payload()),),
                         )
+            except sqlite3.OperationalError as exc:
+                logger.error("emotional state db unavailable: %s | %s", exc, self._state_db_diag())
+                self._restore(previous)
+                raise
             except Exception:
                 self._restore(previous)
                 raise
@@ -224,10 +228,29 @@ class EmotionalCore:
                             "INSERT OR REPLACE INTO emotional_state (id, payload) VALUES (1, ?)",
                             (json.dumps(self._payload()),),
                         )
+            except sqlite3.OperationalError as exc:
+                logger.error("emotional state db unavailable: %s | %s", exc, self._state_db_diag())
+                self._restore(previous)
+                raise
             except Exception:
                 self._restore(previous)
                 raise
             return True
+
+    def _state_db_diag(self):
+        """Static metadata about the state DB for CANTOPEN diagnosis; no contents."""
+        if self.db_path is None:
+            return "db_path=None (in-memory)"
+        path = os.path.abspath(str(self.db_path))
+        parts = [f"path={path}", f"cwd={os.getcwd()}"]
+        for suffix in ("", "-wal", "-shm"):
+            probe = path + suffix
+            try:
+                st = os.stat(probe)
+                parts.append(f"{suffix or 'db'}: exists mode={oct(st.st_mode & 0o777)} size={st.st_size}")
+            except OSError as exc:
+                parts.append(f"{suffix or 'db'}: missing errno={exc.errno}")
+        return " ".join(parts)
 
     def _apply_experiment_effects(self, outcome):
         self._advance(self._now(), None)
@@ -408,6 +431,11 @@ def get_emotional_core():
         if os.getenv("KRISTINA_EMOTIONAL_LINKS_OBSERVER") == "1":
             from experiments.appraisal_observer import AppraisalLinkObserver
             observer = AppraisalLinkObserver()
-        _emotional_core = EmotionalCore(db_path=os.getenv("KRISTINA_STATE_DB", "kristina_state.db"),
+        db_path = os.getenv("KRISTINA_STATE_DB", "kristina_state.db")
+        # State must not depend on the process CWD: a relative default would
+        # silently follow os.chdir and breaks with SQLITE_CANTOPEN storms.
+        if db_path and db_path != ":memory:":
+            db_path = os.path.abspath(db_path)
+        _emotional_core = EmotionalCore(db_path=db_path,
                                         appraisal_observer=observer)
     return _emotional_core

@@ -247,6 +247,8 @@ async def maybe_run_nightly_rem_consolidation(
         return None
 
     brain_db = getattr(emotional_core_obj, "db_path", None) or os.getenv("KRISTINA_STATE_DB", "kristina_state.db")
+    if brain_db and str(brain_db) != ":memory:":
+        brain_db = os.path.abspath(str(brain_db))
     if not brain_db or str(brain_db) == ":memory:":
         return None
 
