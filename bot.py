@@ -895,6 +895,8 @@ def main():
 
     logger.info("🚀 Kristina Bot started with autonomous proactive messaging!")
     application.post_shutdown = _post_shutdown
+    from kristina_sfw_middleware import attach_sfw_lava_middleware  # KRISTINA_SFW_LAVA_MIDDLEWARE
+    attach_sfw_lava_middleware(application)  # KRISTINA_SFW_LAVA_MIDDLEWARE
     application.run_polling()
 
 
