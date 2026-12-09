@@ -144,13 +144,21 @@ class KristinaPersonaAgent(BaseAgent):
         alarmed = wakefulness.alarm_active(
             context.get("session_id"), said_at,
             alarming=wakefulness.is_alarming(appraisal, engine_turn=context.get("_engine_turn")),
+            quote=appraisal.source_quote if appraisal else "",
         )
+        repairing = wakefulness.is_reproach(appraisal)
         phase = wakefulness.night_phase(said_at.astimezone(wakefulness.STOCKHOLM)) if emotional_state["is_night"] else None
-        if alarmed:
+        if alarmed or repairing:
+            # Alarm or a reproach aimed at her: no sleepy or tired voice in this reply.
             night_prompt = ""
-            mood_label = wakefulness.ALARM_MOOD_LABEL
-            mood_prompt = wakefulness.ALARM_PROMPT
             delay = wakefulness.alarm_delay()
+            prompts = []
+            if alarmed:
+                mood_label = wakefulness.ALARM_MOOD_LABEL
+                prompts.append(wakefulness.ALARM_PROMPT)
+            if repairing:
+                prompts.append(wakefulness.REPAIR_PROMPT)
+            mood_prompt = " ".join(prompts)
         elif phase == "waking":
             night_prompt = wakefulness.morning_modifier()
         elif emotional_state["is_night"]:
@@ -158,9 +166,9 @@ class KristinaPersonaAgent(BaseAgent):
         else:
             night_prompt = ""
         logger.info(
-            "Response rhythm mood=%s energy=%.2f curiosity=%.2f night=%s phase=%s alarmed=%s delay=%ss state_at=%s reaction=%s",
+            "Response rhythm mood=%s energy=%.2f curiosity=%.2f night=%s phase=%s alarmed=%s repair=%s delay=%ss state_at=%s reaction=%s",
             mood_label, emotional_state["state"]["energy"], emotional_state["state"]["curiosity"],
-            emotional_state["is_night"], phase, alarmed, delay, emotional_state["updated_at"],
+            emotional_state["is_night"], phase, alarmed, repairing, delay, emotional_state["updated_at"],
             appraisal.reaction if appraisal else "unavailable",
         )
         if brain_snapshot and isinstance(brain_snapshot, dict):
@@ -237,7 +245,9 @@ class KristinaPersonaAgent(BaseAgent):
             f"\n4. Не повторяй автоматически разговорные заходы вроде «Слушай, я тут...»"
             f"\n5. Если не знаешь или не уверена — так и скажи; не выдумывай технические факты"
             f"\n6. Если есть GitHub evidence — основывай технические утверждения только на нём"
-            f"\n7. Никакой эзотерики и искусственной философской глубины"
+            f"\n7. Сама не изображай эзотерику и искусственную философскую глубину. Но если собеседник "
+            f"осмысляет пережитое (смысл, судьбу, «зачем я здесь») — это не эзотерика: поддержи его "
+            f"по-человечески, не обрывай и не называй это философией"
             f"\n8. ОБЩАЯ ПАМЯТЬ — записанные факты того, что реально было в других "
             f"переписках. Если твои прошлые реплики в ИСТОРИИ противоречат ОБЩЕЙ "
             f"ПАМЯТИ — верна ОБЩАЯ ПАМЯТЬ: не повторяй старую ошибку, признай, "

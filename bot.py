@@ -82,6 +82,7 @@ try:
     from agents.trend_scout import TrendScoutAgent
     from emotional_core import get_emotional_core
     from autonomy_decision import (
+        AutonomousDecision,
         PROACTIVE_THRESHOLD,
         DesireEngine,
         DecisionEngine,
@@ -788,6 +789,18 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                     chat_id, decision.action, decision.intention, decision.score, decision.reason,
                     next_due.isoformat(), format_organism_projection(organism_projection), shadow_text,
                 )
+                # Caring check-in hours after alarming news: overrides only a weak impulse,
+                # never night, cooldown, the daily cap or an awaited answer (held above).
+                import wakefulness
+                alarm_store = wakefulness.store()
+                followup = (alarm_store.due_followup(session_id, now, last_user_at=last_seen)
+                            if alarm_store is not None else None)
+                if followup and decision.action != "message" and decision.reason in wakefulness.SOFT_SILENCE:
+                    logger.info("Caring follow-up chat=%s overrides reason=%s", chat_id, decision.reason)
+                    decision = AutonomousDecision(action="message", intention="ask",
+                                                  score=decision.score, reason="caring_followup")
+                elif decision.action != "message":
+                    followup = None
                 if decision.action != "message":
                     continue
                 # Stage C2: слот per-person (person:{id}) — связанные чаты
@@ -813,7 +826,8 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                     cognition=(cognitive_context(router.memory.get_interest(session_id), history, now)
                                + intention_context(IntentionStore(router.memory).get_current(session_id))
                                + research_runtime_context(IntentionStore(router.memory).availability(session_id), chat_emotion)
-                               + research_capabilities(research_target(router.memory, session_id))),
+                               + research_capabilities(research_target(router.memory, session_id))
+                               + wakefulness.followup_context(followup)),
                     dialogue=dialogue,
                 )
                 if not message or repeated_question(message, dialogue):
@@ -824,6 +838,8 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                 if not store.finish_proactive(claim, message, now=datetime.now(timezone.utc), channel="telegram"):
                     logger.warning("Proactive delivered but dialogue commit unavailable chat=%s", chat_id)
                     continue
+                if followup:
+                    alarm_store.complete_followup(session_id, datetime.now(timezone.utc))
                 if backend != "legacy":
                     # After a real delivery, whoever decided it: the engine's cooldown, daily cap
                     # and learning loop must see what Kristina actually did (also in shadow).
