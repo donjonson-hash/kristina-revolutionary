@@ -105,3 +105,45 @@ def test_systemd_units_run_unprivileged_and_catch_up_missed_runs():
     assert timer["Install"]["WantedBy"] == "timers.target"
     deploy_sh = (DEPLOY / "deploy.sh").read_text()
     assert "kristina-pg-backup.timer" in deploy_sh and "enable --now kristina-pg-backup.timer" in deploy_sh
+
+
+def test_daily_backup_also_snapshots_the_cloud_db(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setenv("KRISTINA_DATABASE_URL", "postgresql://k:p@localhost/m")
+    monkeypatch.delenv("KRISTINA_CLOUD_DB", raising=False)
+    monkeypatch.setattr(mod, "_dump_postgres", _fake_dump([]))
+    with sqlite3.connect(tmp_path / "brain_cloud.db") as conn:
+        conn.execute("CREATE TABLE brain_tenants(tenant_id TEXT)")
+        conn.execute("INSERT INTO brain_tenants VALUES ('studio')")
+    mod.daily_backup(tmp_path)
+    clouds = list((tmp_path / "backups" / "pg-daily").glob("brain_cloud-*.db"))
+    assert len(clouds) == 1 and clouds[0].stat().st_mode & 0o777 == 0o600
+    with sqlite3.connect(clouds[0]) as conn:
+        assert conn.execute("SELECT tenant_id FROM brain_tenants").fetchone()[0] == "studio"
+
+
+def test_cloud_snapshots_rotate_like_dumps(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setenv("KRISTINA_DATABASE_URL", "postgresql://k:p@localhost/m")
+    monkeypatch.setattr(mod, "_dump_postgres", _fake_dump([]))
+    sqlite3.connect(tmp_path / "brain_cloud.db").close()
+    root = tmp_path / "backups" / "pg-daily"
+    root.mkdir(parents=True)
+    old = root / "brain_cloud-20260101-000000.db"
+    old.write_bytes(b"x")
+    os.utime(old, (1, 1))
+    mod.daily_backup(tmp_path, keep_days=14)
+    assert not old.exists()
+    assert len(list(root.glob("brain_cloud-*.db"))) == 1
+
+
+def test_daily_cloud_snapshot_without_postgres(tmp_path, monkeypatch, capsys):
+    import sqlite3
+
+    monkeypatch.delenv("KRISTINA_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    sqlite3.connect(tmp_path / "brain_cloud.db").close()
+    assert mod.main(["--app-dir", str(tmp_path)]) == 0
+    assert list((tmp_path / "backups" / "pg-daily").glob("brain_cloud-*.db"))

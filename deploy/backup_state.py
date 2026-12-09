@@ -81,10 +81,16 @@ def backup_state(app_dir: Path, *, keep_days: int = 30):
     )
     if not engine_path.is_absolute():
         engine_path = app_dir / engine_path
+    # The BrainEngine cloud (brain-core-cloud) keeps tenants and their NPCs in its own
+    # SQLite file (ADR-0004); .observatory.env is root-only, so the path is a convention.
+    cloud_path = Path(os.environ.get("KRISTINA_CLOUD_DB") or app_dir / "brain_cloud.db")
+    if not cloud_path.is_absolute():
+        cloud_path = app_dir / cloud_path
     sources = {
         "conversation.db": app_dir / "kristina_memory.db",
         "emotional_state.db": state_path,
         "brainengine_state.db": engine_path,
+        "brainengine_cloud.db": cloud_path,
     }
     existing = {name: path for name, path in sources.items() if path.exists()}
     env_file = app_dir / ".env"
