@@ -22,6 +22,7 @@ import aiohttp
 from dotenv import load_dotenv
 
 from kristina_brain import Appraisal, AsyncSQLiteStateStore, BrainEngine
+from kristina_profile import KRISTINA_PROFILE
 from identity_scope import ANON_SCOPE, SOMA_SCOPE
 
 load_dotenv()
@@ -238,7 +239,7 @@ class SelfLearningAgent:
         stimuli = {k: round(v * scale, 4) for k, v in base_stimuli.items()}
 
         store = AsyncSQLiteStateStore(self.brain_db_path)
-        engine = BrainEngine(store)
+        engine = BrainEngine(store, profile=KRISTINA_PROFILE)
         await engine.start()
         try:
             if user_excerpt or location or sensory_cue:
@@ -283,7 +284,7 @@ class SelfLearningAgent:
         effective_reward = max(-1.0, min(1.0, effective_reward))
 
         store = AsyncSQLiteStateStore(self.brain_db_path)
-        engine = BrainEngine(store)
+        engine = BrainEngine(store, profile=KRISTINA_PROFILE)
         await engine.start()
         try:
             report = await engine.run_sleep_consolidation(scope_id, reward_signal=effective_reward)
