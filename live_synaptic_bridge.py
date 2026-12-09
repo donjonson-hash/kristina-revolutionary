@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from kristina_brain import AsyncSQLiteStateStore, BrainEngine
+from kristina_profile import KRISTINA_PROFILE
 from identity_scope import ANON_SCOPE
 
 logger = logging.getLogger(__name__)
@@ -161,7 +162,7 @@ async def pulse_live_telegram_turn(
         stimuli = compute_zero_pii_stimuli(message_text, axes, silence_seconds=gap_s)
 
         store = AsyncSQLiteStateStore(target_db)
-        engine = BrainEngine(store)
+        engine = BrainEngine(store, profile=KRISTINA_PROFILE)
         await engine.start()
         try:
             # Обновляем быстрое состояние только числовой реакцией без сохранения текста или цитат

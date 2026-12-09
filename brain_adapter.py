@@ -71,12 +71,11 @@ def brain_backend() -> str:
 
 def kristina_engine_profile() -> Any:
     """Kristina as the engine sees her: production calibration plus every wired department."""
-    from kristina_brain.profile import DEFAULT_KRISTINA_PROFILE
-
     from autonomy_decision import PROACTIVE_THRESHOLD
+    from kristina_profile import KRISTINA_PROFILE
 
     return dataclasses.replace(
-        DEFAULT_KRISTINA_PROFILE,
+        KRISTINA_PROFILE,
         night_hours=(23, 8),
         counterparty_night_hours=(23, 8),
         proactive_threshold=float(PROACTIVE_THRESHOLD),
