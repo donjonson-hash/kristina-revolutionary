@@ -1,0 +1,26 @@
+[Unit]
+Description=Kristina memory: daily PostgreSQL backup (pg_dump, 14 days)
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=oneshot
+User=kristina
+Group=kristina
+UMask=0077
+WorkingDirectory=/opt/kristina-revolutionary
+ExecStart=/opt/kristina-revolutionary/venv/bin/python deploy/pg_daily_backup.py --keep-days 14
+Nice=10
+IOSchedulingClass=idle
+
+# Hardening systemd песочницы (как у kristina-bot)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/opt/kristina-revolutionary/backups

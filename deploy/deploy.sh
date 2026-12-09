@@ -137,6 +137,14 @@ if [ "$NEED_ENV" = "0" ]; then
     systemctl --no-pager --lines=5 status kristina-bot || true
 fi
 
+# --- 7b. Ежедневный бэкап памяти (PostgreSQL) по таймеру ---
+cp deploy/kristina-pg-backup.service deploy/kristina-pg-backup.timer /etc/systemd/system/
+chmod 644 /etc/systemd/system/kristina-pg-backup.service /etc/systemd/system/kristina-pg-backup.timer
+install -d -m 700 -o "$APP_USER" -g "$APP_GROUP" "$APP_DIR/backups"
+systemctl daemon-reload
+systemctl enable --now kristina-pg-backup.timer
+systemctl --no-pager list-timers kristina-pg-backup.timer || true
+
 # --- 8. systemd-сервис онлайн-обсерватории (brain-core-cloud) ---
 cp deploy/kristina-observatory.service /etc/systemd/system/
 chmod 644 /etc/systemd/system/kristina-observatory.service

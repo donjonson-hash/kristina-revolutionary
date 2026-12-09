@@ -1,0 +1,11 @@
+[Unit]
+Description=Kristina memory: daily PostgreSQL backup
+
+[Timer]
+# 01:30 UTC — до ночного сна души (03:00–04:59 Europe/Stockholm); пропущенный запуск догоняется
+OnCalendar=*-*-* 01:30:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
