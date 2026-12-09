@@ -204,3 +204,32 @@ def test_real_pg_dump_roundtrip(tmp_path, monkeypatch):
 
     saved = backup_state(tmp_path)
     assert any(path.name == "memory.pgdump" and path.stat().st_size > 0 for path in saved)
+
+
+# -- BrainEngine cloud DB (ADR-0004: brain_cloud.db, separate from the bot's state) --------
+
+
+def _sqlite_with(path, value):
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE snapshot(value TEXT)")
+        conn.execute("INSERT INTO snapshot VALUES (?)", (value,))
+
+
+def test_cloud_db_is_backed_up_before_deploy(tmp_path, monkeypatch):
+    for name in ("KRISTINA_STATE_DB", "KRISTINA_CLOUD_DB", "KRISTINA_DATABASE_URL", "DATABASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    _sqlite_with(tmp_path / "brain_cloud.db", "tenants")
+    saved = backup_state(tmp_path)
+    cloud = next(path for path in saved if path.name == "brainengine_cloud.db")
+    with sqlite3.connect(cloud) as conn:
+        assert conn.execute("SELECT value FROM snapshot").fetchone()[0] == "tenants"
+    assert cloud.stat().st_mode & 0o777 == 0o600
+
+
+def test_cloud_db_path_can_be_overridden(tmp_path, monkeypatch):
+    for name in ("KRISTINA_STATE_DB", "KRISTINA_DATABASE_URL", "DATABASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    custom = tmp_path / "custom cloud.db"
+    _sqlite_with(custom, "x")
+    monkeypatch.setenv("KRISTINA_CLOUD_DB", str(custom))
+    assert "brainengine_cloud.db" in {path.name for path in backup_state(tmp_path)}
