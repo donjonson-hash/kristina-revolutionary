@@ -1,6 +1,7 @@
 """Deployment snapshots must include committed WAL and preserve the old schema."""
 
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -126,3 +127,80 @@ def test_configured_brainengine_database_path_is_used(tmp_path, monkeypatch):
     monkeypatch.setenv("KRISTINA_ENGINE_DB", str(custom))
     saved = backup_state(tmp_path)
     assert "brainengine_state.db" in {path.name for path in saved}
+
+
+# -- PostgreSQL memory (production: KRISTINA_DATABASE_URL) -------------------------------
+
+
+def test_postgres_memory_is_dumped_with_the_password_outside_argv(tmp_path, monkeypatch):
+    import subprocess
+
+    from deploy import backup_state as mod
+
+    monkeypatch.delenv("KRISTINA_STATE_DB", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("KRISTINA_DATABASE_URL", "postgresql://kristina:s3cret@localhost:5432/kristina_memory")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append((cmd, kw))
+        if cmd[0] == "pg_dump":
+            target = cmd[cmd.index("--file") + 1]
+            Path(target).write_bytes(b"PGDMP-fake")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 0, "TABLE DATA public messages\n", "")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    saved = mod.backup_state(tmp_path)
+    dump = next(path for path in saved if path.name == "memory.pgdump")
+    assert dump.stat().st_mode & 0o777 == 0o600
+    pg_dump, kw = calls[0]
+    assert pg_dump[0] == "pg_dump" and "--format=custom" in pg_dump
+    assert all("s3cret" not in part for part in pg_dump)  # never in the process list
+    assert kw["env"]["PGPASSWORD"] == "s3cret"
+    assert "postgresql://kristina@localhost:5432/kristina_memory" in pg_dump
+    assert calls[1][0][0] == "pg_restore"  # the dump is verified
+
+
+def test_failed_postgres_dump_stops_the_deploy(tmp_path, monkeypatch):
+    import subprocess
+
+    from deploy import backup_state as mod
+
+    monkeypatch.delenv("KRISTINA_STATE_DB", raising=False)
+    monkeypatch.setenv("KRISTINA_DATABASE_URL", "postgresql://k:p@localhost/m")
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "connection refused"))
+    with pytest.raises(RuntimeError, match="PostgreSQL backup failed"):
+        mod.backup_state(tmp_path)
+
+
+def test_sqlite_only_setups_do_not_call_pg_dump(tmp_path, monkeypatch):
+    from deploy import backup_state as mod
+
+    monkeypatch.delenv("KRISTINA_STATE_DB", raising=False)
+    monkeypatch.delenv("KRISTINA_DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: pytest.fail("pg_dump must not run"))
+    (tmp_path / ".env").write_text("X=1\n")
+    assert {p.name for p in mod.backup_state(tmp_path)} == {"env"}
+
+
+def test_real_pg_dump_roundtrip(tmp_path, monkeypatch):
+    """Integration (CI postgres:16): the dump restores its table list."""
+    import shutil
+
+    from tests.pg_support import require_dsn
+
+    dsn = require_dsn()
+    if shutil.which("pg_dump") is None:
+        pytest.skip("pg_dump not installed")
+    import psycopg
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS backup_probe (v text)")
+    monkeypatch.delenv("KRISTINA_STATE_DB", raising=False)
+    monkeypatch.setenv("KRISTINA_DATABASE_URL", dsn)
+    from deploy.backup_state import backup_state
+
+    saved = backup_state(tmp_path)
+    assert any(path.name == "memory.pgdump" and path.stat().st_size > 0 for path in saved)

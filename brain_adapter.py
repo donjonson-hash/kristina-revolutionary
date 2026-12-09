@@ -14,6 +14,10 @@ The backend is chosen by ``KRISTINA_BRAIN_BACKEND``:
 - ``engine``: the engine's emotions and decisions are used. The old brain keeps
   receiving turns so a rollback finds a warm state.
 
+In both non-legacy modes every real proactive delivery is recorded in the engine
+(``record_delivery``), whoever decided it, so its cooldown, daily cap and learning
+loop see what Kristina actually did.
+
 Every engine call is contained: a failure is logged and returns ``None``, so the
 caller falls back to the old brain instead of losing a reply.
 
@@ -185,11 +189,23 @@ class KristinaBrain:
     async def decide(self, *, person_scope: str) -> Optional[DecisionView]:
         return await self._heartbeat(person_scope, commit=False)
 
-    async def commit_delivery(self, *, person_scope: str) -> Optional[DecisionView]:
-        """Call only after a proactive message was actually delivered (starts the cooldown)."""
-        return await self._heartbeat(person_scope, commit=True)
+    async def record_delivery(self, *, person_scope: str, intention: Optional[str]) -> Optional[dict[str, Any]]:
+        """Call after a proactive message was actually delivered, whoever decided it.
 
-    async def _heartbeat(self, person_scope: str, *, commit: bool) -> Optional[DecisionView]:
+        Starts the engine's cooldown, counts toward the daily cap and makes the next
+        reply a learning outcome (BrainEngine.record_external_proactive, 1.8.1+).
+        """
+        try:
+            await self.start()
+            result: dict[str, Any] = await self.engine.record_external_proactive(
+                person_scope, intention=intention, affect_scope=self.affect_scope
+            )
+            return result
+        except Exception as exc:
+            logger.error("BrainEngine delivery record failed scope=%s error=%s", _scope_hash(person_scope)[:12], type(exc).__name__)
+            return None
+
+    async def _heartbeat(self, person_scope: str, *, commit: bool = False) -> Optional[DecisionView]:
         try:
             await self.start()
             hb = await self.engine.heartbeat_tick(

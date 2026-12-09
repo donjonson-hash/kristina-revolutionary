@@ -825,8 +825,11 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                     logger.warning("Proactive delivered but dialogue commit unavailable chat=%s", chat_id)
                     continue
                 if backend != "legacy":
-                    # Only after a real delivery: starts the engine's cooldown and credits the outreach path.
-                    await get_kristina_brain().commit_delivery(person_scope=person_scope)
+                    # After a real delivery, whoever decided it: the engine's cooldown, daily cap
+                    # and learning loop must see what Kristina actually did (also in shadow).
+                    await get_kristina_brain().record_delivery(
+                        person_scope=person_scope, intention=decision.intention,
+                    )
                 last_proactive[chat_id] = now
                 recent_proactive[chat_id].append(message)
                 await run_sqlite_nonblocking(
