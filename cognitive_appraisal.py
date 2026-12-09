@@ -30,6 +30,8 @@ class Appraisal:
     topic: str
     reflection: str
     dialogue: dict | None = None
+    # True when the message reproaches Kristina herself (her words, tone, coldness).
+    about_me: bool = False
 
     @classmethod
     def parse(cls, raw: str, user_input: str):
@@ -37,8 +39,13 @@ class Appraisal:
             raise AppraisalValidationError("Appraisal is too large or not text")
         data = json.loads(raw)
         fields = set(cls.__dataclass_fields__)
-        if not isinstance(data, dict) or set(data) not in (fields, fields - {"dialogue"}):
+        allowed = (fields, fields - {"dialogue"}, fields - {"about_me"}, fields - {"dialogue", "about_me"})
+        if not isinstance(data, dict) or set(data) not in allowed:
             raise AppraisalValidationError("Unexpected appraisal fields")
+        about_me = data.get("about_me", False)
+        if not isinstance(about_me, bool):
+            raise AppraisalValidationError("about_me must be true or false")
+        data["about_me"] = about_me
         if not isinstance(data["reaction"], str) or data["reaction"] not in REACTIONS:
             raise AppraisalValidationError("Unknown reaction")
         intensity = data["intensity"]
@@ -128,6 +135,8 @@ async def assess_event(user_input, history, interest, now=None, dialogue=None):
              "topic: до 120 символов; reflection: до 400 символов. "
              "При replace запиши тему и короткую собственную позицию/намерение, не пошаговое рассуждение. "
              "Для keep и clear topic и reflection должны быть пустыми строками. "
+             "about_me: true, если пользователь в текущем сообщении упрекает или обижен на саму "
+             "Кристину (её слова, тон, холодность, равнодушие, невнимание); иначе false. "
              "При neutral+keep цитата может быть пустой; иначе она обязательна. "
              "keep — обычное продолжение/незначимое сообщение; replace — появился новый интерес "
              "или прежний получил содержательное развитие; clear — тема явно закрыта собеседником. "

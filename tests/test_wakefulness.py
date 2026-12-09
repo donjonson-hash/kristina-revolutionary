@@ -79,6 +79,7 @@ def persona_at(persistent_memory, monkeypatch, tmp_path):
     import agents.kristina_persona as persona
 
     wakefulness.reset()
+    monkeypatch.setenv("KRISTINA_STATE_DB", str(tmp_path / "kristina_state.db"))
     monkeypatch.delenv("KRISTINA_BRAIN_BACKEND", raising=False)
     seq = iter(range(1, 1000))
 
