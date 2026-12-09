@@ -44,9 +44,9 @@ class FakeBrain:
     async def record_decision_shadow(self, **kw):
         self.calls.append(("record_decision_shadow", kw))
 
-    async def commit_delivery(self, **kw):
-        self.calls.append(("commit_delivery", kw))
-        return self.decision
+    async def record_delivery(self, **kw):
+        self.calls.append(("record_delivery", kw))
+        return {"proactive_count_24h": 1}
 
     def names(self):
         return [c[0] for c in self.calls]
@@ -169,7 +169,8 @@ async def test_engine_heartbeat_decides_and_commits_after_delivery(pipeline, mon
     delivery = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
     await bot.autonomous_proactive_tick(delivery)
     delivery.bot.send_message.assert_awaited_once()
-    assert brain.names()[-2:] == ["decide", "commit_delivery"]
+    assert brain.names()[-2:] == ["decide", "record_delivery"]
+    assert brain.calls[-1][1]["intention"] == "talk"
     assert "Энергия: 0.12;" in str(chat.call_args)  # the message is written from the engine's emotion
 
 
@@ -179,4 +180,16 @@ async def test_engine_silence_sends_nothing(pipeline, monkeypatch):
     delivery = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
     await bot.autonomous_proactive_tick(delivery)
     delivery.bot.send_message.assert_not_awaited()
-    assert "commit_delivery" not in brain.names()
+    assert "record_delivery" not in brain.names()
+
+
+async def test_shadow_records_the_legacy_delivery_in_the_engine(pipeline, monkeypatch):
+    """The old brain sent: the engine must know (cooldown, daily cap, reply outcome)."""
+    brain = FakeBrain(decision=_engine_decision("none"))
+    bot, _ = _bot(monkeypatch, pipeline, "shadow", brain, legacy_action="message")
+    await pipeline.router.process("Привет", conversation())
+    delivery = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
+    await bot.autonomous_proactive_tick(delivery)
+    delivery.bot.send_message.assert_awaited_once()
+    assert brain.names()[-3:] == ["decide", "record_decision_shadow", "record_delivery"]
+    assert brain.calls[-1][1]["intention"] == "share"  # the legacy intention that was delivered

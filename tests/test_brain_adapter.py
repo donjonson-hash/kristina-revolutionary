@@ -110,13 +110,15 @@ async def test_engine_state_lives_in_its_own_database(brain: KristinaBrain, tmp_
     assert "emotional_state" not in tables  # the legacy table never appears in the engine DB
 
 
-async def test_decide_and_commit_delivery(brain: KristinaBrain) -> None:
+async def test_decide_and_record_delivery(brain: KristinaBrain) -> None:
     decision = await brain.decide(person_scope="person:1")
     assert decision is not None
     assert decision.action in ("none", "message")
     assert isinstance(decision.reason, str) and decision.emotion["state"]
-    committed = await brain.commit_delivery(person_scope="person:1")
-    assert committed is not None
+    recorded = await brain.record_delivery(person_scope="person:1", intention="share")
+    assert recorded is not None and recorded["proactive_count_24h"] == 1
+    after = await brain.decide(person_scope="person:1")
+    assert after is not None and after.action == "none" and after.reason == "cooldown"
 
 
 async def test_replayed_message_is_not_applied_twice(brain: KristinaBrain) -> None:
@@ -134,7 +136,8 @@ async def test_engine_failure_is_contained(brain: KristinaBrain, monkeypatch: py
     monkeypatch.setattr(brain.engine, "heartbeat_tick", boom)
     assert await brain.process_message(person_scope="person:1", event_id="m1", user_input="x", appraisal=_appraisal()) is None
     assert await brain.decide(person_scope="person:1") is None
-    assert await brain.commit_delivery(person_scope="person:1") is None
+    monkeypatch.setattr(brain.engine, "record_external_proactive", boom)
+    assert await brain.record_delivery(person_scope="person:1", intention=None) is None
 
 
 # -- shadow evidence ----------------------------------------------------------------------

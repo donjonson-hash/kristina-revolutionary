@@ -2,15 +2,22 @@
 
 The `.env` file is copied alongside: it is the only copy of the server's
 configuration (tokens, channel, image keys) and is never stored in Git.
+
+Kristina's conversation memory lives in PostgreSQL in production
+(KRISTINA_DATABASE_URL); it is dumped with pg_dump (custom format, verified with
+pg_restore --list). The password goes through PGPASSWORD, never the command line.
+A failed dump stops the deploy, like a failed SQLite snapshot.
 """
 
 import os
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 import time
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import dotenv_values
 
@@ -27,6 +34,39 @@ def prune_old_backups(root: Path, *, keep_days: int, now: float = None):
             removed.append(path)
             print(f"Removed old backup: {path}")
     return removed
+
+
+def _postgres_dsn(config) -> str:
+    for name in ("KRISTINA_DATABASE_URL", "DATABASE_URL"):
+        value = os.environ.get(name) or config.get(name) or ""
+        if value.lower().startswith(("postgresql://", "postgres://")):
+            return value
+    return ""
+
+
+def _dump_postgres(dsn: str, target: Path) -> None:
+    parts = urlsplit(dsn)
+    env = dict(os.environ)
+    if parts.password is not None:
+        env["PGPASSWORD"] = parts.password
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = (f"{parts.username}@" if parts.username else "") + host + (f":{parts.port}" if parts.port else "")
+    safe_dsn = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    dumped = subprocess.run(
+        ["pg_dump", "--format=custom", "--file", str(target), safe_dsn],
+        env=env, capture_output=True, text=True, timeout=300,
+    )
+    if dumped.returncode != 0:
+        raise RuntimeError(f"PostgreSQL backup failed: {dumped.stderr.strip()[:300]}")
+    listed = subprocess.run(
+        ["pg_restore", "--list", str(target)], capture_output=True, text=True, timeout=60,
+    )
+    if listed.returncode != 0 or "TABLE DATA" not in listed.stdout:
+        raise RuntimeError("PostgreSQL backup failed verification (pg_restore --list)")
 
 
 def backup_state(app_dir: Path, *, keep_days: int = 30):
@@ -48,7 +88,8 @@ def backup_state(app_dir: Path, *, keep_days: int = 30):
     }
     existing = {name: path for name, path in sources.items() if path.exists()}
     env_file = app_dir / ".env"
-    if not existing and not env_file.exists():
+    pg_dsn = _postgres_dsn(config)
+    if not existing and not env_file.exists() and not pg_dsn:
         print("No existing state databases or configuration to back up (first deployment).")
         return []
     root = app_dir / "backups"
@@ -74,6 +115,11 @@ def backup_state(app_dir: Path, *, keep_days: int = 30):
                     raise RuntimeError("Database backup failed integrity check")
         saved.append(target)
         print(f"Database backup: {target}")
+    if pg_dsn:
+        target = directory / "memory.pgdump"
+        _dump_postgres(pg_dsn, target)
+        saved.append(target)
+        print(f"PostgreSQL backup: {target}")
     if env_file.exists():
         target = directory / "env"
         fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
