@@ -15,6 +15,7 @@ KRISTINA_PROFILE = PersonaProfile(
     display_name="Кристина",
     timezone="Europe/Stockholm",
     locale_city_label="Стокгольме",
+    language="ru",  # core 1.10.0+: state lines for the LLM stay in Russian
     night_hours=(23, 7),
     traits=BigFiveTraits(
         extraversion=0.7,
