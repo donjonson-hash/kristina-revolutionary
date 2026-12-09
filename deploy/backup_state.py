@@ -34,9 +34,17 @@ def backup_state(app_dir: Path, *, keep_days: int = 30):
     state_path = Path(os.environ.get("KRISTINA_STATE_DB", config.get("KRISTINA_STATE_DB") or "kristina_state.db"))
     if not state_path.is_absolute():
         state_path = app_dir / state_path
+    # BrainEngine keeps its own database (brain_adapter.engine_db_path, ADR-0002).
+    engine_path = Path(
+        os.environ.get("KRISTINA_ENGINE_DB", config.get("KRISTINA_ENGINE_DB") or "")
+        or state_path.parent / "kristina_engine.db"
+    )
+    if not engine_path.is_absolute():
+        engine_path = app_dir / engine_path
     sources = {
         "conversation.db": app_dir / "kristina_memory.db",
         "emotional_state.db": state_path,
+        "brainengine_state.db": engine_path,
     }
     existing = {name: path for name, path in sources.items() if path.exists()}
     env_file = app_dir / ".env"

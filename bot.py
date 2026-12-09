@@ -766,6 +766,23 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                         "Autonomous shadow decision unavailable chat=%s error=%s",
                         chat_id, type(exc).__name__,
                     )
+                # BrainEngine (ADR-0002): shadow records its decision, engine replaces it.
+                from brain_adapter import brain_backend, get_kristina_brain
+                from identity_scope import interaction_scope
+                backend = brain_backend()
+                person_scope = interaction_scope(session_id, router.memory)
+                chat_emotion = emotional_state
+                if backend != "legacy":
+                    engine_decision = await get_kristina_brain().decide(person_scope=person_scope)
+                    if backend == "shadow":
+                        await get_kristina_brain().record_decision_shadow(
+                            person_scope=person_scope, legacy=decision, engine=engine_decision, observed_at=now,
+                        )
+                    elif engine_decision is not None:
+                        decision = engine_decision
+                        chat_emotion = engine_decision.emotion
+                    else:
+                        logger.error("Engine decision unavailable chat=%s, using legacy", chat_id)
                 logger.info(
                     "Autonomous decision chat=%s action=%s intention=%s score=%.2f reason=%s next=%s organism=%s shadow=%s",
                     chat_id, decision.action, decision.intention, decision.score, decision.reason,
@@ -776,7 +793,6 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                 # Stage C2: слот per-person (person:{id}) — связанные чаты
                 # одного человека не получают двойной пинг; семантика одного
                 # победителя как у try_claim_proactive_slot (brain-core v1.5.2).
-                from identity_scope import interaction_scope
                 cooldown_window = getattr(decision_engine, "cooldown", timedelta(hours=2))
                 claim = store.claim_proactive(
                     session_id,
@@ -789,14 +805,14 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                 history = router.memory.get_context_for_llm(session_id, limit=20)
                 message = await generate_autonomous_message(
                     decision.intention,
-                    emotional_state,
+                    chat_emotion,
                     recent_proactive[chat_id],
                     dialog_history=format_conversation_history(history),
                     shared_memory=format_shared_memory(
                         router.memory.get_shared_context(session_id)),
                     cognition=(cognitive_context(router.memory.get_interest(session_id), history, now)
                                + intention_context(IntentionStore(router.memory).get_current(session_id))
-                               + research_runtime_context(IntentionStore(router.memory).availability(session_id), emotional_state)
+                               + research_runtime_context(IntentionStore(router.memory).availability(session_id), chat_emotion)
                                + research_capabilities(research_target(router.memory, session_id))),
                     dialogue=dialogue,
                 )
@@ -808,6 +824,9 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                 if not store.finish_proactive(claim, message, now=datetime.now(timezone.utc), channel="telegram"):
                     logger.warning("Proactive delivered but dialogue commit unavailable chat=%s", chat_id)
                     continue
+                if backend != "legacy":
+                    # Only after a real delivery: starts the engine's cooldown and credits the outreach path.
+                    await get_kristina_brain().commit_delivery(person_scope=person_scope)
                 last_proactive[chat_id] = now
                 recent_proactive[chat_id].append(message)
                 await run_sqlite_nonblocking(
@@ -829,7 +848,11 @@ async def autonomous_work_tick(context: ContextTypes.DEFAULT_TYPE):
         await IntentionWorker(router.memory, emotional_core, router.session_lock).tick()
         from brain_core_runtime import is_v4_physics_enabled, maybe_run_nightly_rem_consolidation
         if is_v4_physics_enabled():
-            await maybe_run_nightly_rem_consolidation(router.memory, emotional_core)
+            nightly = await maybe_run_nightly_rem_consolidation(router.memory, emotional_core)
+            from brain_adapter import brain_backend, get_kristina_brain
+            if nightly is not None and brain_backend() != "legacy":
+                # The soul's own sleep (mode drift, dream seed) once per night, with the legacy one.
+                await get_kristina_brain().soul_sleep()
         # The writer's web-learning routine (Perplexity) is a durable daily
         # job; it claims its day first, so it is safe to call every tick.
         from self_learning import get_learning_agent

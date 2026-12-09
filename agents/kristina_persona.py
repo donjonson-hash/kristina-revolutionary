@@ -18,6 +18,7 @@ from mood_engine import mood_engine
 from night_mode import night_mode
 from dialogue_state import dialogue_context, preview_user
 from emotional_core import EmotionalEvent
+from brain_adapter import brain_backend, get_kristina_brain
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,33 @@ class KristinaPersonaAgent(BaseAgent):
         ]
         self.used_phrases = set()
         self.use_brain_integration = _BRAIN_AVAILABLE
+
+    async def _engine_emotion(self, user_input: str, context: Dict, appraisal, legacy_state: Dict) -> Dict:
+        """BrainEngine turn (ADR-0002). Shadow records, engine replaces; failures keep the old state."""
+        backend = brain_backend()
+        session_id, event_id = context.get("session_id"), context.get("event_id")
+        if backend == "legacy" or not session_id or event_id is None:
+            return legacy_state
+        try:
+            from identity_scope import interaction_scope
+
+            person_scope = interaction_scope(session_id)
+            brain = get_kristina_brain()
+            turn = await brain.process_message(
+                person_scope=person_scope, event_id=str(event_id), user_input=user_input, appraisal=appraisal,
+            )
+            if backend == "shadow":
+                await brain.record_emotion_shadow(
+                    person_scope=person_scope,
+                    legacy_state=legacy_state.get("state", {}),
+                    engine_state=turn.emotion["state"] if turn else None,
+                    observed_at=datetime.datetime.now(datetime.timezone.utc),
+                )
+                return legacy_state
+            return turn.emotion if turn is not None else legacy_state
+        except Exception as exc:
+            logger.error("Engine emotion unavailable, using legacy state: %s", type(exc).__name__)
+            return legacy_state
 
     async def process(self, user_input: str, context: Dict) -> AgentResponse:
         user_id = context.get("user_id", "unknown")
@@ -87,6 +115,7 @@ class KristinaPersonaAgent(BaseAgent):
         emotional_state = brain_snapshot.get("emotion") or mood_engine.snapshot(
             user_message=True, event=emotion_event,
         )
+        emotional_state = await self._engine_emotion(user_input, context, appraisal, emotional_state)
         interest = appraisal.interest(context.get("interest")) if appraisal else context.get("interest")
         cognitive_prompt = cognitive_context(interest, context.get("history", []))
         # A source-linked explanation is visible in THIS reply, not one turn later.
