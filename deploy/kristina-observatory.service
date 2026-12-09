@@ -6,6 +6,8 @@ After=network.target kristina-bot.service
 Type=simple
 User=kristina
 Group=kristina
+# brain_cloud.db holds tenants and their NPCs (ADR-0004): files must not be world-readable
+UMask=0077
 WorkingDirectory=/opt/kristina-revolutionary
 EnvironmentFile=/opt/kristina-revolutionary/.observatory.env
 ExecStart=/opt/kristina-revolutionary/venv/bin/brain-core-cloud
