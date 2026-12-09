@@ -103,3 +103,26 @@ def test_old_snapshots_are_pruned_but_the_newest_survives(tmp_path):
     shutil.rmtree(root / "pre-deploy-c")
     assert prune_old_backups(root, keep_days=30, now=now) == []
     assert lone.exists()
+
+
+def test_brainengine_database_is_backed_up_next_to_the_state_db(tmp_path, monkeypatch):
+    monkeypatch.delenv("KRISTINA_STATE_DB", raising=False)
+    monkeypatch.delenv("KRISTINA_ENGINE_DB", raising=False)
+    for name in ("kristina_state.db", "kristina_engine.db"):
+        with sqlite3.connect(tmp_path / name) as conn:
+            conn.execute("CREATE TABLE snapshot(value TEXT)")
+            conn.execute("INSERT INTO snapshot VALUES (?)", (name,))
+    saved = backup_state(tmp_path)
+    engine = next(path for path in saved if path.name == "brainengine_state.db")
+    with sqlite3.connect(engine) as conn:
+        assert conn.execute("SELECT value FROM snapshot").fetchone()[0] == "kristina_engine.db"
+
+
+def test_configured_brainengine_database_path_is_used(tmp_path, monkeypatch):
+    monkeypatch.delenv("KRISTINA_STATE_DB", raising=False)
+    custom = tmp_path / "engine custom.db"
+    with sqlite3.connect(custom) as conn:
+        conn.execute("CREATE TABLE snapshot(value TEXT)")
+    monkeypatch.setenv("KRISTINA_ENGINE_DB", str(custom))
+    saved = backup_state(tmp_path)
+    assert "brainengine_state.db" in {path.name for path in saved}

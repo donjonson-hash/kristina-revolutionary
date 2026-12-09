@@ -40,6 +40,33 @@ EmotionalCore
 
 Durable autonomous work lives in `intention_cycle.py`.
 
+## Migration to BrainEngine (ADR-0002)
+
+Kristina is moving off the in-repo brain onto BrainEngine (kristina-brain-core).
+`brain_adapter.py` is the **only** entry point into the engine; nothing else
+imports `BrainEngine` for live turns.
+
+`KRISTINA_BRAIN_BACKEND` selects who decides:
+
+| Value | Replies use | Proactive decision | Engine receives turns |
+|---|---|---|---|
+| `legacy` (default) | old `EmotionalCore` | old `DesireEngine`/`DecisionEngine` | no |
+| `shadow` | old `EmotionalCore` | old engine; BrainEngine's decision is recorded in `kristina_brain_shadow` | yes |
+| `engine` | BrainEngine emotion | BrainEngine `heartbeat_tick` | yes |
+
+- One soul, many relationships: emotions and the 12 modes live in `kristina:core`
+  (`affect_scope`); schedule, dialogue, synapses, homeostasis and learning are per
+  `person:{id}`.
+- In `engine` mode the old brain still receives every turn, so a rollback to
+  `legacy` finds a warm state.
+- The engine is committed only after a real delivery (`commit_delivery`).
+- Any engine failure is logged and falls back to the old brain for that turn.
+- The engine keeps its own database (`KRISTINA_ENGINE_DB`, default
+  `kristina_engine.db` next to `KRISTINA_STATE_DB`).
+
+Until the migration's final phase removes them, the old modules below remain the
+`legacy` path and must keep working.
+
 ## Single sources of truth
 
 | Concern | Canonical owner |
