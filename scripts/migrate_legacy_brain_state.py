@@ -7,14 +7,17 @@ What is moved (one soul, many relationships):
   12 slow modes (``kristina_modes``) from ``KRISTINA_STATE_DB``;
 - every person ``person:{id}``: last message, last proactive message and the
   proactive count of the last 24 h, merged over all of the person's chats
-  (``dialogue_states`` + ``person_accounts`` in the memory DB);
+  (``dialogue_states`` + ``person_accounts`` in the memory store: PostgreSQL when
+  ``KRISTINA_DATABASE_URL``/``DATABASE_URL`` is a ``postgresql://`` DSN, as in
+  production, otherwise the SQLite memory DB);
 - the soul's contact log: the last message from anyone.
 
 Not moved, on purpose: synapse graphs (the legacy loop never trained them, so
 they are factory weights) and the legacy narrative ``recent_experiences``
 (a different format; the engine starts its own).
 
-Safety: both legacy databases are opened read-only. Everything is read and
+Safety: the legacy stores are only read (SQLite ``mode=ro``; PostgreSQL SELECTs
+in a transaction that is rolled back, without the memory schema bootstrap). Everything is read and
 validated before the engine database is created. A second run refuses to
 overwrite a soul that already lives in the engine unless ``--force``.
 
@@ -31,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import sqlite3
@@ -38,7 +42,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -88,6 +92,37 @@ def _ro(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _postgres_dsn() -> Optional[str]:
+    dsn = os.getenv("KRISTINA_DATABASE_URL") or os.getenv("DATABASE_URL") or ""
+    return dsn if dsn.lower().startswith(("postgresql://", "postgres://")) else None
+
+
+@contextlib.contextmanager
+def _memory(memory_db: Optional[Path], memory_dsn: Optional[str]) -> Iterator[Any]:
+    """Read-only connection to the bot's memory store (SQLite file or PostgreSQL)."""
+    if memory_dsn:
+        from database.pg_sync_facade import PGSyncFacade
+
+        facade = PGSyncFacade(memory_dsn, max_size=1)
+        facade.open(wait=True)
+        conn = facade.connection()
+        try:
+            yield conn
+        finally:
+            with contextlib.suppress(Exception):
+                conn.rollback()
+            conn.close()
+            facade.close()
+        return
+    if memory_db is None:
+        raise MigrationError("no memory store: pass --memory-db or set KRISTINA_DATABASE_URL")
+    conn = _ro(memory_db)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
 def _ts(value: Any) -> Optional[datetime]:
     if not value:
         return None
@@ -95,7 +130,9 @@ def _ts(value: Any) -> Optional[datetime]:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
-def read_legacy(state_db: Path, memory_db: Path, *, now: datetime) -> LegacySnapshot:
+def read_legacy(
+    state_db: Path, memory_db: Optional[Path], *, now: datetime, memory_dsn: Optional[str] = None
+) -> LegacySnapshot:
     from kristina_brain.emotions import FAST_STATE_KEYS
     from kristina_brain.modes import DEFAULT_MODE_DEFINITIONS
 
@@ -117,8 +154,8 @@ def read_legacy(state_db: Path, memory_db: Path, *, now: datetime) -> LegacySnap
         raise MigrationError(f"legacy modes unknown to the engine: {unknown}")
 
     snap = LegacySnapshot(soul_state=state, soul_updated_at=str(payload["last_update"]), modes=modes)
-    with _ro(memory_db) as conn:
-        for row in conn.execute("SELECT session_id, state_json FROM dialogue_states"):
+    with _memory(memory_db, memory_dsn) as conn:
+        for row in conn.execute("SELECT session_id, state_json FROM dialogue_states").fetchall():
             account = parse_account(row["session_id"])
             found = None
             if account is not None:
@@ -130,7 +167,7 @@ def read_legacy(state_db: Path, memory_db: Path, *, now: datetime) -> LegacySnap
                 snap.sessions_skipped += 1
                 continue
             dialogue = json.loads(row["state_json"])
-            scope = person_scope(int(found[0]))
+            scope = person_scope(int(found["person_id"]))
             agg = snap.persons.setdefault(
                 scope, {"last_user_activity": None, "last_proactive_at": None, "proactive_count_24h": 0}
             )
@@ -147,6 +184,10 @@ def read_legacy(state_db: Path, memory_db: Path, *, now: datetime) -> LegacySnap
     return snap
 
 
+def _path(value: Optional[Path]) -> Optional[Path]:
+    return Path(value) if value is not None else None
+
+
 async def _open_engine(engine_db: Path) -> Any:
     from kristina_brain import AsyncSQLiteStateStore
 
@@ -156,13 +197,14 @@ async def _open_engine(engine_db: Path) -> Any:
 
 
 async def migrate(
-    state_db: Path, memory_db: Path, engine_db: Path, *, now: Optional[datetime] = None,
-    dry_run: bool = False, force: bool = False,
+    state_db: Path, memory_db: Optional[Path], engine_db: Path, *, now: Optional[datetime] = None,
+    dry_run: bool = False, force: bool = False, memory_dsn: Optional[str] = None,
 ) -> Report:
     from kristina_brain.state_store import ProactiveScheduleRecord
 
     now = now or datetime.now(timezone.utc)
-    snap = read_legacy(Path(state_db), Path(memory_db), now=now)  # validate before touching the engine
+    # validate before touching the engine
+    snap = read_legacy(Path(state_db), _path(memory_db), now=now, memory_dsn=memory_dsn)
     report = Report(dry_run=dry_run, persons=len(snap.persons), sessions_skipped=snap.sessions_skipped,
                     modes=len(snap.modes), engine_db=str(engine_db))
     if dry_run:
@@ -201,13 +243,14 @@ async def migrate(
 
 
 async def verify(
-    state_db: Path, memory_db: Path, engine_db: Path, *, now: Optional[datetime] = None,
+    state_db: Path, memory_db: Optional[Path], engine_db: Path, *, now: Optional[datetime] = None,
+    memory_dsn: Optional[str] = None,
 ) -> list[str]:
     """Differences between the legacy state and the engine (empty list = identical)."""
     now = now or datetime.now(timezone.utc)
     if not Path(engine_db).exists():
         return [f"engine db not found: {engine_db}"]
-    snap = read_legacy(Path(state_db), Path(memory_db), now=now)
+    snap = read_legacy(Path(state_db), _path(memory_db), now=now, memory_dsn=memory_dsn)
     problems: list[str] = []
     store = await _open_engine(Path(engine_db))
     try:
@@ -242,7 +285,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--state-db", default=os.getenv("KRISTINA_STATE_DB", "kristina_state.db"))
-    parser.add_argument("--memory-db", default="kristina_memory.db")
+    parser.add_argument("--memory-db", default=None,
+                        help="SQLite memory DB; default: PostgreSQL from KRISTINA_DATABASE_URL, else kristina_memory.db")
     parser.add_argument("--engine-db", default=None, help="default: brain_adapter.engine_db_path()")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="read and validate only; write nothing")
@@ -250,15 +294,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--force", action="store_true", help="overwrite a soul that already lives in the engine")
     args = parser.parse_args(argv)
     engine_db = Path(args.engine_db or engine_db_path())
+    memory_dsn = None if args.memory_db else _postgres_dsn()
+    memory_db = Path(args.memory_db) if args.memory_db else (None if memory_dsn else Path("kristina_memory.db"))
+    print(f"memory store: {'postgresql (read-only)' if memory_dsn else memory_db}")
     try:
         if args.verify_only:
-            problems = asyncio.run(verify(Path(args.state_db), Path(args.memory_db), engine_db))
+            problems = asyncio.run(verify(Path(args.state_db), memory_db, engine_db, memory_dsn=memory_dsn))
             for line in problems:
                 print(f"DIFF {line}")
             print("RESULT: OK" if not problems else f"RESULT: {len(problems)} differences")
             return 0 if not problems else 1
-        report = asyncio.run(migrate(Path(args.state_db), Path(args.memory_db), engine_db,
-                                     dry_run=args.dry_run, force=args.force))
+        report = asyncio.run(migrate(Path(args.state_db), memory_db, engine_db,
+                                     dry_run=args.dry_run, force=args.force, memory_dsn=memory_dsn))
         print("\n".join(report.lines()))
         return 0
     except MigrationError as exc:

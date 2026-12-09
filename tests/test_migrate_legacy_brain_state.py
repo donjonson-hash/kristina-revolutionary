@@ -151,3 +151,33 @@ def test_cli_exit_codes(legacy, capsys):
     assert main(args) == 0
     assert main(args + ["--verify-only"]) == 0
     assert main(args) == 2  # refuses a second run without --force
+
+
+def test_reads_the_production_postgres_memory(tmp_path, monkeypatch):
+    """Production memory lives in PostgreSQL (KRISTINA_DATABASE_URL); runs in CI."""
+    from tests.pg_support import require_dsn, reset_schema
+
+    dsn = require_dsn()
+    reset_schema(dsn)
+    monkeypatch.setenv("KRISTINA_DATABASE_URL", dsn)
+    from persistent_memory import PersistentMemory
+
+    memory = PersistentMemory(db_path="ignored-for-pg")
+    try:
+        conn = memory._get_connection()
+        for user in (301, 302):
+            sid = _session(user)
+            memory.resolve_person_id(sid)
+            state = empty_state()
+            state.pop("delivery", None)
+            state["last_user_at"] = (NOW - timedelta(hours=2)).isoformat()
+            conn.execute("INSERT INTO dialogue_states (session_id, state_json) VALUES (?, ?)", (sid, json.dumps(state)))
+        conn.commit()
+    finally:
+        memory.close()
+    state_db = tmp_path / "kristina_state.db"
+    EmotionalCore(state_db, clock=lambda: NOW).evolve({"user_message": False})
+    engine_db = tmp_path / "kristina_engine.db"
+    report = asyncio.run(migrate(state_db, None, engine_db, now=NOW, memory_dsn=dsn))
+    assert report.persons == 2
+    assert asyncio.run(verify(state_db, None, engine_db, now=NOW, memory_dsn=dsn)) == []
