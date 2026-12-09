@@ -19,6 +19,7 @@ from night_mode import night_mode
 from dialogue_state import dialogue_context, preview_user
 from emotional_core import EmotionalEvent
 from brain_adapter import brain_backend, get_kristina_brain
+import wakefulness
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,8 @@ class KristinaPersonaAgent(BaseAgent):
                     observed_at=datetime.datetime.now(datetime.timezone.utc),
                 )
                 return legacy_state
+            if turn is not None:
+                context["_engine_turn"] = turn  # engine mode: its crisis gate may wake her up
             return turn.emotion if turn is not None else legacy_state
         except Exception as exc:
             logger.error("Engine emotion unavailable, using legacy state: %s", type(exc).__name__)
@@ -133,13 +136,31 @@ class KristinaPersonaAgent(BaseAgent):
         runtime_prompt = research_runtime_context(availability, emotional_state, context.get('repository_action', 'not_run'))
         cognitive_prompt += runtime_prompt
         mood = mood_engine.mood_for(emotional_state)
-        night_prompt = night_mode.get_response_modifier() if emotional_state["is_night"] else ""
+        mood_label = mood.value
         mood_prompt = mood_engine.get_mood_prompt(emotional_state)
         delay = mood_engine.get_delay(emotional_state)
+        # Wakefulness: alarming news wakes her up; early morning is waking, not bedtime.
+        said_at = wakefulness.state_time(emotional_state)
+        alarmed = wakefulness.alarm_active(
+            context.get("session_id"), said_at,
+            alarming=wakefulness.is_alarming(appraisal, engine_turn=context.get("_engine_turn")),
+        )
+        phase = wakefulness.night_phase(said_at.astimezone(wakefulness.STOCKHOLM)) if emotional_state["is_night"] else None
+        if alarmed:
+            night_prompt = ""
+            mood_label = wakefulness.ALARM_MOOD_LABEL
+            mood_prompt = wakefulness.ALARM_PROMPT
+            delay = wakefulness.alarm_delay()
+        elif phase == "waking":
+            night_prompt = wakefulness.morning_modifier()
+        elif emotional_state["is_night"]:
+            night_prompt = night_mode.get_response_modifier()
+        else:
+            night_prompt = ""
         logger.info(
-            "Response rhythm mood=%s energy=%.2f curiosity=%.2f night=%s delay=%ss state_at=%s reaction=%s",
-            mood.value, emotional_state["state"]["energy"], emotional_state["state"]["curiosity"],
-            emotional_state["is_night"], delay, emotional_state["updated_at"],
+            "Response rhythm mood=%s energy=%.2f curiosity=%.2f night=%s phase=%s alarmed=%s delay=%ss state_at=%s reaction=%s",
+            mood_label, emotional_state["state"]["energy"], emotional_state["state"]["curiosity"],
+            emotional_state["is_night"], phase, alarmed, delay, emotional_state["updated_at"],
             appraisal.reaction if appraisal else "unavailable",
         )
         if brain_snapshot and isinstance(brain_snapshot, dict):
@@ -190,7 +211,7 @@ class KristinaPersonaAgent(BaseAgent):
             f"\n{cognitive_prompt}"
             f"{github_context}"
             f"\n{night_prompt}"
-            f"\n\nТекущее настроение: {mood.value}. {mood_prompt}\n"
+            f"\n\nТекущее настроение: {mood_label}. {mood_prompt}\n"
         )
 
         brain_recs = brain_snapshot.get("recommendations", {}) if brain_snapshot else {}

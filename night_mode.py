@@ -24,14 +24,17 @@ class NightMode:
             return True
         return False
     
-    def get_response_modifier(self) -> str:
-        """Возвращает модификатор для ночных ответов"""
-        modifiers = [
+    def response_modifiers(self) -> list:
+        """Ночные модификаторы засыпания (утро — wakefulness.MORNING_MODIFIERS)."""
+        return [
             "Ты сейчас хочешь спать. Отвечай коротко, можешь сказать 'давай завтра'.",
             "Ночь, ты устала. Максимум 1-2 предложения, потом 'спокойной ночи'.",
             "Ты почти спишь. Отвечай обрывками, как человек, который засыпает."
         ]
-        return random.choice(modifiers)
+
+    def get_response_modifier(self) -> str:
+        """Возвращает модификатор для ночных ответов"""
+        return random.choice(self.response_modifiers())
     
     def should_send_proactive(self) -> bool:
         """Проверяет, можно ли отправлять proactive ночью"""
