@@ -333,6 +333,37 @@ class PersistentMemory:
             "last_proactive_at": row[2],
         }
 
+    def session_id_for_account(self, account_id: str) -> Optional[str]:
+        """Существующая сессия аккаунта ``provider:external_id`` (самая свежая).
+
+        C1-срез 2: роутинг доставки проактива должен попадать в СУЩЕСТВУЮЩИЙ
+        тред аккаунта (легаси ``user_<id>`` или JSON-сессия), а не плодить
+        параллельный рядом. None — сессий этого аккаунта в сторе ещё нет.
+        """
+        if not isinstance(account_id, str) or ":" not in account_id:
+            return None
+        provider, _, ext = account_id.partition(":")
+        if not provider or not ext:
+            return None
+        account = (provider, ext)
+        person_id = self._lookup_person_id(account)
+        if person_id is None:
+            return None
+        conn = self._get_connection()
+        rows = conn.execute(
+            "SELECT session_id FROM session_persons WHERE person_id = ?", (person_id,)
+        ).fetchall()
+        candidates = [r[0] for r in rows if parse_account(r[0]) == account]
+        best, best_ts = None, None
+        for sid in candidates:
+            row = conn.execute(
+                "SELECT MAX(timestamp) FROM messages WHERE session_id = ?", (sid,)
+            ).fetchone()
+            ts = row[0] if row is not None else None
+            if best is None or (ts is not None and (best_ts is None or ts > best_ts)):
+                best, best_ts = sid, ts
+        return best
+
     def resolve_person_id(self, session_id: str, conn=None) -> Optional[int]:
         """person_id for a session; auto-registers new accounts (idempotent).
 
