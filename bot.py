@@ -3,13 +3,14 @@
 Kristina AI Influencer Bot — Telegram + autonomous proactive messaging
 """
 
+import io
 import os
 import sys
 import logging
 import random
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Iterable
+from typing import Dict, Iterable, Optional
 from dotenv import load_dotenv
 import aiohttp
 
@@ -375,9 +376,11 @@ async def trends_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                         message_text: Optional[str] = None):
     user_id = update.effective_user.id
-    message_text = update.message.text
+    if message_text is None:
+        message_text = update.message.text
     conversation = telegram_conversation(update)
     session_id = conversation_session_id(conversation)
     agent_id = active_agents.get(session_id, "kristina")
@@ -439,6 +442,34 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await update.message.reply_voice(voice=open(audio_path, 'rb'))
         except Exception as e:
             logger.error(f"TTS error: {e}")
+
+
+async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Входящее голосовое: транскрипт идёт как обычное сообщение, ответ текстом.
+
+    Аудио не хранится (Zero-PII): байты скачиваются в память, уходят в STT
+    и выбрасываются. Нераспознанное/шумное — короткое «Не расслышала».
+    """
+    attachment = update.message.voice or update.message.audio
+    if attachment is None:
+        return
+    from voice_transcriber import get_transcriber
+    buffer = io.BytesIO()
+    try:
+        tg_file = await attachment.get_file()
+        await tg_file.download_to_memory(buffer)
+    except Exception as e:
+        logger.error(f"Voice download error: {e}")
+        await update.message.reply_text("Не расслышала 🙂")
+        return
+    transcript = await get_transcriber().transcribe(
+        buffer.getvalue(),
+        filename=getattr(attachment, "file_name", None) or "voice.oga",
+    )
+    if not transcript:
+        await update.message.reply_text("Не расслышала 🙂")
+        return
+    await handle_message(update, context, message_text=transcript)
 
 
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -988,6 +1019,7 @@ def main():
     application.add_handler(CommandHandler("trends", trends_command))
     application.add_handler(CommandHandler("research", research_command))
     application.add_handler(CommandHandler("shadow", shadow_command))
+    application.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, handle_voice))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     application.add_handler(MessageHandler(filters.Document.ALL, handle_document))
     application.add_handler(CallbackQueryHandler(button_callback))
