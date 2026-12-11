@@ -706,10 +706,26 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                     continue
                 # Durable contact history survives restarts; silence has an
                 # unknown cause and does not create another emotional event.
+                # C1: ключ кулдауна переведён на person_id (контракт 2026-11-29, п. 3):
+                # связанные аккаунты одного человека делят один кулдаун, а кросс-канальный
+                # контакт (напр. web 5 минут назад) обнуляет тишину для Telegram тоже.
+                person_id = router.memory.resolve_person_id(session_id)
+                person_state = (router.memory.get_person_proactive_state(person_id)
+                                if person_id is not None else None)
+                person_seen = (datetime.fromisoformat(person_state["last_interaction_at"])
+                               if person_state and person_state["last_interaction_at"] else None)
                 last_seen = (datetime.fromisoformat(dialogue["last_user_at"])
                              if dialogue["last_user_at"] else last_user_activity.get(chat_id, now))
-                last_sent = (datetime.fromisoformat(dialogue["last_proactive_at"])
-                             if dialogue["last_proactive_at"] else last_proactive.get(chat_id))
+                if person_seen is not None and person_seen > last_seen:
+                    last_seen = person_seen
+                person_sent = (datetime.fromisoformat(person_state["last_proactive_at"])
+                               if person_state and person_state["last_proactive_at"] else None)
+                legacy_sent = (datetime.fromisoformat(dialogue["last_proactive_at"])
+                               if dialogue["last_proactive_at"] else last_proactive.get(chat_id))
+                # Мост миграции: пока персональная строка новее legacy-источников не
+                # обязана быть, кулдаун берётся по САМОМУ позднему — двойного пинга нет.
+                candidates = [t for t in (person_sent, legacy_sent) if t is not None]
+                last_sent = max(candidates) if candidates else None
                 organism_projection = project_organism_modes(emotional_core.organism_modes)
                 decision_context = {
                     "hours_since_contact": max(0.0, (now - last_seen).total_seconds() / 3600.0),
@@ -851,6 +867,9 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                 await run_sqlite_nonblocking(
                     lambda: save_proactive_delivery(router.memory, chat_id, now, recent_proactive[chat_id])
                 )
+                # C1: персональный факт пинга и касание аккаунта (person_id, не chat_id).
+                await run_sqlite_nonblocking(lambda: router.memory.record_person_proactive(session_id))
+                await run_sqlite_nonblocking(lambda: router.memory.record_person_interaction(session_id))
             logger.info(f"📤 Autonomous proactive sent to {chat_id}: {decision.intention}")
         except Exception as e:
             logger.error(f"Autonomous proactive failed for {chat_id}: {e}")

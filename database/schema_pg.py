@@ -155,6 +155,14 @@ DDL: Sequence[str] = (
         last_proactive_at TEXT,
         recent_messages_json TEXT NOT NULL DEFAULT '[]'
     )""",
+    # C1: персональное состояние проактива — ключ кулдауна person_id (контракт п. 3).
+    """CREATE TABLE IF NOT EXISTS person_proactive_state (
+        person_id BIGINT PRIMARY KEY,
+        last_interaction_at TEXT,
+        last_active_account_id TEXT,
+        last_proactive_at TEXT,
+        updated_at TEXT NOT NULL
+    )""",
 )
 
 
