@@ -47,6 +47,12 @@ from shadow_telemetry import (
     format_shadow_report,
     shadow_time_bucket,
 )
+from proactive_routing import (
+    PRIMARY_PROVIDER,
+    deliver_proactive,
+    delivery_target,
+    other_channel_active,
+)
 
 load_dotenv()
 
@@ -706,10 +712,41 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                     continue
                 # Durable contact history survives restarts; silence has an
                 # unknown cause and does not create another emotional event.
+                # C1: ключ кулдауна переведён на person_id (контракт 2026-11-29, п. 3):
+                # связанные аккаунты одного человека делят один кулдаун, а кросс-канальный
+                # контакт (напр. web 5 минут назад) обнуляет тишину для Telegram тоже.
+                person_id = router.memory.resolve_person_id(session_id)
+                person_state = (router.memory.get_person_proactive_state(person_id)
+                                if person_id is not None else None)
+                person_seen = (datetime.fromisoformat(person_state["last_interaction_at"])
+                               if person_state and person_state["last_interaction_at"] else None)
                 last_seen = (datetime.fromisoformat(dialogue["last_user_at"])
                              if dialogue["last_user_at"] else last_user_activity.get(chat_id, now))
-                last_sent = (datetime.fromisoformat(dialogue["last_proactive_at"])
-                             if dialogue["last_proactive_at"] else last_proactive.get(chat_id))
+                if person_seen is not None and person_seen > last_seen:
+                    last_seen = person_seen
+                person_sent = (datetime.fromisoformat(person_state["last_proactive_at"])
+                               if person_state and person_state["last_proactive_at"] else None)
+                legacy_sent = (datetime.fromisoformat(dialogue["last_proactive_at"])
+                               if dialogue["last_proactive_at"] else last_proactive.get(chat_id))
+                # Мост миграции: пока персональная строка новее legacy-источников не
+                # обязана быть, кулдаун берётся по САМОМУ позднему — двойного пинга нет.
+                candidates = [t for t in (person_sent, legacy_sent) if t is not None]
+                last_sent = max(candidates) if candidates else None
+                # C1-срез 2 (контракт 2026-11-29, п. 3): гард канала — не пинговать
+                # Telegram, пока активен другой канал в окне кулдауна («5 минут
+                # назад в Web»), и роутинг доставки строго в последний активный
+                # аккаунт; claim/контекст/коммит ведутся на сессии ЦЕЛЕВОГО треда.
+                cooldown_window = getattr(decision_engine, "cooldown", timedelta(hours=2))
+                guard_hold = other_channel_active(person_state, now, cooldown_window)
+                target_session, target_channel = delivery_target(
+                    person_state, session_id,
+                    session_lookup=router.memory.session_id_for_account,
+                )
+                target_dialogue = (dialogue if target_session == session_id
+                                   else store.get(target_session))
+                if target_dialogue is not dialogue and proactive_block_reason(target_dialogue, now):
+                    logger.info("Proactive held chat=%s reason=target_thread_blocked", chat_id)
+                    continue
                 organism_projection = project_organism_modes(emotional_core.organism_modes)
                 decision_context = {
                     "hours_since_contact": max(0.0, (now - last_seen).total_seconds() / 3600.0),
@@ -806,16 +843,15 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                 # Stage C2: слот per-person (person:{id}) — связанные чаты
                 # одного человека не получают двойной пинг; семантика одного
                 # победителя как у try_claim_proactive_slot (brain-core v1.5.2).
-                cooldown_window = getattr(decision_engine, "cooldown", timedelta(hours=2))
                 claim = store.claim_proactive(
-                    session_id,
+                    target_session,
                     now=now,
                     slot_id=interaction_scope(session_id, router.memory),
                     slot_window_minutes=max(1, int(cooldown_window.total_seconds() // 60)),
                 )
                 if claim is None:
                     continue
-                history = router.memory.get_context_for_llm(session_id, limit=20)
+                history = router.memory.get_context_for_llm(target_session, limit=20)
                 message = await generate_autonomous_message(
                     decision.intention,
                     chat_emotion,
@@ -828,14 +864,35 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                                + research_runtime_context(IntentionStore(router.memory).availability(session_id), chat_emotion)
                                + research_capabilities(research_target(router.memory, session_id))
                                + wakefulness.followup_context(followup)),
-                    dialogue=dialogue,
+                    dialogue=target_dialogue,
                 )
-                if not message or repeated_question(message, dialogue):
+                if not message or repeated_question(message, target_dialogue):
                     continue
                 if not store.mark_sending(claim, now=datetime.now(timezone.utc)):
                     continue
-                await context.bot.send_message(chat_id=chat_id, text=message)
-                if not store.finish_proactive(claim, message, now=datetime.now(timezone.utc), channel="telegram"):
+
+                async def _send_primary() -> None:
+                    await context.bot.send_message(chat_id=chat_id, text=message)
+
+                delivered_channel, committed = await deliver_proactive(
+                    channel=target_channel,
+                    guard_hold=guard_hold,
+                    send_primary=_send_primary,
+                    commit_target=lambda channel: store.finish_proactive(
+                        claim, message, now=datetime.now(timezone.utc), channel=channel),
+                    commit_primary=lambda channel: router.memory.save_message(
+                        session_id, "assistant", message, channel=channel),
+                )
+                if delivered_channel is None:
+                    continue
+                # C1: персональный факт пинга и касание аккаунта пишутся по
+                # РЕАЛЬНОЙ доставке (person_id, не chat_id) — даже когда коммит
+                # диалога не удался, иначе окно двойного пинга. Касание — аккаунт,
+                # куда сообщение ушло (фолбэк возвращает основной канал).
+                touch_session = session_id if delivered_channel == PRIMARY_PROVIDER else target_session
+                await run_sqlite_nonblocking(lambda: router.memory.record_person_proactive(session_id))
+                await run_sqlite_nonblocking(lambda: router.memory.record_person_interaction(touch_session))
+                if not committed:
                     logger.warning("Proactive delivered but dialogue commit unavailable chat=%s", chat_id)
                     continue
                 if followup:

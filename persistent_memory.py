@@ -197,6 +197,20 @@ class PersistentMemory:
             )
         """)
 
+        # C1: персональное состояние проактива — ключ кулдауна person_id
+        # (контракт 2026-11-29, п. 3): кросс-канальные last_interaction_at /
+        # last_active_account_id и персональный last_proactive_at. TEXT-времена
+        # как во всём сторе (инвариант паритета схем).
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS person_proactive_state (
+                person_id INTEGER PRIMARY KEY,
+                last_interaction_at TEXT,
+                last_active_account_id TEXT,
+                last_proactive_at TEXT,
+                updated_at TEXT NOT NULL
+            )
+        """)
+
         # Stage C2: TTL архивирует сообщения сюда вместо удаления.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS messages_archive (
@@ -248,6 +262,107 @@ class PersistentMemory:
         ttl = os.getenv("KRISTINA_MEMORY_TTL_DAYS", "")
         if str(ttl).isdigit() and int(ttl) > 0:
             self.purge_older_than(int(ttl))
+
+    def account_id_for(self, session_id: str) -> Optional[str]:
+        """Delivery handle of the session's account: 'provider:external_id' or None."""
+        account = parse_account(session_id)
+        if account is None:
+            return None
+        return f"{account[0]}:{account[1]}"
+
+    def record_person_interaction(self, session_id: str, conn=None) -> Optional[int]:
+        """Кросс-канальное касание (контракт 2026-11-29, п. 3): любое входящее
+        или исходящее сообщение в любом слинкованном аккаунте обновляет
+        last_interaction_at и last_active_account_id человека."""
+        person_id = self.resolve_person_id(session_id, conn=conn)
+        if person_id is None:
+            return None
+        account_id = self.account_id_for(session_id)
+        if account_id is None:
+            return None
+        own = conn if conn is not None else self._get_connection()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        own.execute(
+            "INSERT INTO person_proactive_state"
+            " (person_id, last_interaction_at, last_active_account_id, updated_at)"
+            " VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (person_id) DO UPDATE SET"
+            " last_interaction_at = excluded.last_interaction_at,"
+            " last_active_account_id = excluded.last_active_account_id,"
+            " updated_at = excluded.updated_at",
+            (person_id, now_iso, account_id, now_iso),
+        )
+        if conn is None:
+            own.commit()
+        return person_id
+
+    def record_person_proactive(self, session_id: str, conn=None) -> Optional[int]:
+        """Персональный кулдаун проактива: факт пинга фиксируется по person_id,
+        а не по chat_id (перенос ключа кулдауна, контракт п. 3)."""
+        person_id = self.resolve_person_id(session_id, conn=conn)
+        if person_id is None:
+            return None
+        own = conn if conn is not None else self._get_connection()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        own.execute(
+            "INSERT INTO person_proactive_state (person_id, last_proactive_at, updated_at)"
+            " VALUES (?, ?, ?)"
+            " ON CONFLICT (person_id) DO UPDATE SET"
+            " last_proactive_at = excluded.last_proactive_at,"
+            " updated_at = excluded.updated_at",
+            (person_id, now_iso, now_iso),
+        )
+        if conn is None:
+            own.commit()
+        return person_id
+
+    def get_person_proactive_state(self, person_id: int) -> Optional[dict]:
+        """Состояние проактива человека; None — пока пусто (нет строки)."""
+        conn = self._get_connection()
+        row = conn.execute(
+            "SELECT last_interaction_at, last_active_account_id, last_proactive_at"
+            " FROM person_proactive_state WHERE person_id = ?",
+            (int(person_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "person_id": int(person_id),
+            "last_interaction_at": row[0],
+            "last_active_account_id": row[1],
+            "last_proactive_at": row[2],
+        }
+
+    def session_id_for_account(self, account_id: str) -> Optional[str]:
+        """Существующая сессия аккаунта ``provider:external_id`` (самая свежая).
+
+        C1-срез 2: роутинг доставки проактива должен попадать в СУЩЕСТВУЮЩИЙ
+        тред аккаунта (легаси ``user_<id>`` или JSON-сессия), а не плодить
+        параллельный рядом. None — сессий этого аккаунта в сторе ещё нет.
+        """
+        if not isinstance(account_id, str) or ":" not in account_id:
+            return None
+        provider, _, ext = account_id.partition(":")
+        if not provider or not ext:
+            return None
+        account = (provider, ext)
+        person_id = self._lookup_person_id(account)
+        if person_id is None:
+            return None
+        conn = self._get_connection()
+        rows = conn.execute(
+            "SELECT session_id FROM session_persons WHERE person_id = ?", (person_id,)
+        ).fetchall()
+        candidates = [r[0] for r in rows if parse_account(r[0]) == account]
+        best, best_ts = None, None
+        for sid in candidates:
+            row = conn.execute(
+                "SELECT MAX(timestamp) FROM messages WHERE session_id = ?", (sid,)
+            ).fetchone()
+            ts = row[0] if row is not None else None
+            if best is None or (ts is not None and (best_ts is None or ts > best_ts)):
+                best, best_ts = sid, ts
+        return best
 
     def resolve_person_id(self, session_id: str, conn=None) -> Optional[int]:
         """person_id for a session; auto-registers new accounts (idempotent).
@@ -542,6 +657,9 @@ class PersistentMemory:
             if previous is not None:
                 return previous
             self.resolve_person_id(session_id, conn=conn)
+            # C1: любое входящее/исходящее сообщение в любом аккаунте обновляет
+            # персональные last_interaction_at / last_active_account_id (контракт п. 3).
+            self.record_person_interaction(session_id, conn=conn)
             if appraisal is not None:
                 from dataclasses import asdict
                 from cognitive_appraisal import Appraisal
