@@ -19,8 +19,19 @@ from voice_transcriber import VoiceTranscriber
 
 # --- транскрибер ---
 
+def test_provider_priority_groq_then_openai(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_x")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_y")
+    assert VoiceTranscriber().provider == "groq"
+    monkeypatch.delenv("GROQ_API_KEY")
+    assert VoiceTranscriber().provider == "openai"
+    monkeypatch.delenv("OPENAI_API_KEY")
+    assert VoiceTranscriber().provider == "none"
+
+
 def test_transcribe_without_key_is_silent(monkeypatch):
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     stt = VoiceTranscriber()
     called = []
     monkeypatch.setattr(stt, "_request_sync", lambda *a: called.append(a))
@@ -29,24 +40,24 @@ def test_transcribe_without_key_is_silent(monkeypatch):
 
 
 def test_transcribe_empty_audio_is_none():
-    stt = VoiceTranscriber(api_key="k")
+    stt = VoiceTranscriber(groq_key="k", openai_key="")
     assert asyncio.run(stt.transcribe(b"")) is None
 
 
 def test_transcribe_success_and_strip(monkeypatch):
-    stt = VoiceTranscriber(api_key="k")
+    stt = VoiceTranscriber(groq_key="k", openai_key="")
     monkeypatch.setattr(stt, "_request_sync", lambda *a: "  привет из голоса  ")
     assert asyncio.run(stt.transcribe(b"OggS")) == "привет из голоса"
 
 
 def test_transcribe_blank_text_is_none(monkeypatch):
-    stt = VoiceTranscriber(api_key="k")
+    stt = VoiceTranscriber(groq_key="k", openai_key="")
     monkeypatch.setattr(stt, "_request_sync", lambda *a: "   ")
     assert asyncio.run(stt.transcribe(b"OggS")) is None
 
 
 def test_transcribe_api_error_is_none(monkeypatch):
-    stt = VoiceTranscriber(api_key="k")
+    stt = VoiceTranscriber(groq_key="k", openai_key="")
 
     def boom(audio, filename):
         raise RuntimeError("api down")
