@@ -1,8 +1,10 @@
 import os
 import io
+import json
 import tempfile
 import logging
 import asyncio
+import urllib.request
 from typing import Optional, Union
 
 logger = logging.getLogger(__name__)
@@ -25,6 +27,77 @@ except ImportError:
 
 DEFAULT_EDGE_VOICE = "en-US-AvaMultilingualNeural"
 
+# Провайдер «xtts» — ГОЛОС КРИСТИНЫ v1 (клон по voice_assets/kristina-v1).
+# Движок coqui-tts грузится лениво (_load_xtts_model); без пакета — фолбэк
+# на gTTS. Путь спикера и параметры подачи — через env.
+import importlib.util as _ilu
+
+try:
+    XTTS_AVAILABLE = _ilu.find_spec("TTS") is not None
+except Exception:
+    XTTS_AVAILABLE = False
+
+DEFAULT_XTTS_SPEAKER = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "voice_assets", "kristina-v1", "kristina-v1-speaker.mp3")
+
+_xtts_model = None
+
+
+def _load_xtts_model():
+    """Ленивая загрузка XTTS v2 (совместимость numpy/transformers — см. pitfalls)."""
+    global _xtts_model
+    if _xtts_model is not None:
+        return _xtts_model
+    import numpy as np
+    # шимы numpy>=1.24 (coqui-код использует вырезанные алиасы)
+    for _alias, _typ in (("long", np.int64), ("ulong", np.uint64),
+                         ("short", np.int16), ("ushort", np.uint16),
+                         ("byte", np.int8), ("ubyte", np.uint8),
+                         ("float_", np.float64), ("int_", np.int64)):
+        if not hasattr(np, _alias):
+            setattr(np, _alias, _typ)
+    try:
+        import transformers.generation  # noqa: F401
+        import transformers.generation.utils  # noqa: F401
+        import transformers.models.gpt2.modeling_gpt2  # noqa: F401
+    except Exception:
+        pass
+    from TTS.api import TTS
+    _xtts_model = TTS("tts_models/multilingual/multi-dataset/xtts_v2")
+    try:
+        import torch
+        if torch.cuda.is_available():
+            _xtts_model = _xtts_model.to("cuda")
+    except Exception:
+        pass
+    return _xtts_model
+
+
+# Провайдер «elevenlabs» — ГОЛОС КРИСТИНЫ v1 через ElevenLabs API.
+# Ключ — env KRISTINA_ELEVENLABS_API_KEY (секрет, только env/.env).
+# Голос: клон Kristina GXT0hreMUNeqWhXtsFJU (утверждён 2026-12-12,
+# el-kristina-ironic.mp3); запасной — дизайн Carla ZP7ctTmcovXNUmOj695o.
+DEFAULT_ELEVENLABS_VOICE_ID = "GXT0hreMUNeqWhXtsFJU"
+ELEVENLABS_MODEL = "eleven_multilingual_v2"
+# подача по спеке-карте «Кристина» (эмоциональность, сходство с образом)
+ELEVENLABS_SETTINGS = {"stability": 0.45, "similarity_boost": 0.8,
+                       "style": 0.3, "use_speaker_boost": True}
+
+
+def _el_request(api_key: str, voice_id: str, model: str, text: str,
+                settings: dict) -> bytes:
+    """Синтез через ElevenLabs REST (шов для тестов)."""
+    req = urllib.request.Request(
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+        f"?output_format=mp3_44100_128", method="POST")
+    req.add_header("xi-api-key", api_key)
+    req.add_header("Content-Type", "application/json")
+    req.data = json.dumps({"text": text, "model_id": model,
+                           "voice_settings": settings}).encode()
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return resp.read()
+
 
 class VoiceSynthesizer:
     """Простой TTS через gTTS (быстрый, не грузит сервер)"""
@@ -33,16 +106,28 @@ class VoiceSynthesizer:
         provider = os.getenv("KRISTINA_TTS_PROVIDER", "gtts").strip().lower()
         if provider == "edge" and EDGE_AVAILABLE:
             self.primary = "edge"
+        elif provider == "xtts" and XTTS_AVAILABLE:
+            self.primary = "xtts"
+        elif provider == "elevenlabs" and os.getenv("KRISTINA_ELEVENLABS_API_KEY", "").strip():
+            self.primary = "elevenlabs"
         else:
             if provider == "edge":
                 logger.warning("edge-tts запрошен, но пакет не установлен — фолбэк на gTTS")
+            if provider == "xtts" and not XTTS_AVAILABLE:
+                logger.warning("xtts запрошен, но coqui-tts не установлен — фолбэк на gTTS")
+            if provider == "elevenlabs":
+                logger.warning("elevenlabs запрошен, но нет ключа в env — фолбэк на gTTS")
             self.primary = "gtts" if GTTS_AVAILABLE else "none"
         logger.info(f"🎙️ TTS: {self.primary}")
     
     async def synthesize(self, text: str, output_path: Optional[str] = None) -> Union[str, bytes]:
-        """Синтез: edge-tts (голос v1) или gTTS"""
+        """Синтез: xtts (голос v1) / edge-tts / gTTS"""
         if len(text) > 500:
             text = text[:497] + "..."
+        if self.primary == "xtts":
+            return await self._synthesize_xtts(text, output_path)
+        if self.primary == "elevenlabs":
+            return await self._synthesize_elevenlabs(text, output_path)
         if self.primary == "edge":
             return await self._synthesize_edge(text, output_path)
         if not GTTS_AVAILABLE:
@@ -58,6 +143,47 @@ class VoiceSynthesizer:
                 tts.write_to_fp(fp)
                 return fp.getvalue()
         
+        return await asyncio.to_thread(_generate)
+
+    async def _synthesize_xtts(self, text: str, output_path: Optional[str]) -> Union[str, bytes]:
+        """Синтез XTTS v2 — ГОЛОС КРИСТИНЫ v1 (клон voice_assets/kristina-v1)."""
+        speaker = os.getenv("KRISTINA_TTS_SPEAKER_WAV", DEFAULT_XTTS_SPEAKER)
+        speed = float(os.getenv("KRISTINA_TTS_XTTS_SPEED", "0.97"))
+        temperature = float(os.getenv("KRISTINA_TTS_XTTS_TEMPERATURE", "0.85"))
+        lang = os.getenv("KRISTINA_TTS_LANG", "ru")
+
+        def _generate():
+            model = _load_xtts_model()
+            fd, path = tempfile.mkstemp(suffix=".wav")
+            os.close(fd)
+            try:
+                model.tts_to_file(text=text, speaker_wav=speaker, language=lang,
+                                  file_path=path, speed=speed, temperature=temperature)
+                if output_path:
+                    os.replace(path, output_path)
+                    return output_path
+                with open(path, "rb") as f:
+                    return f.read()
+            finally:
+                if os.path.exists(path):
+                    os.remove(path)
+
+        return await asyncio.to_thread(_generate)
+
+    async def _synthesize_elevenlabs(self, text: str, output_path: Optional[str]) -> Union[str, bytes]:
+        """Синтез через ElevenLabs — ГОЛОС КРИСТИНЫ v1 (клон Kristina)."""
+        api_key = os.getenv("KRISTINA_ELEVENLABS_API_KEY", "").strip()
+        voice_id = os.getenv("KRISTINA_ELEVENLABS_VOICE_ID", DEFAULT_ELEVENLABS_VOICE_ID)
+        model = os.getenv("KRISTINA_ELEVENLABS_MODEL", ELEVENLABS_MODEL)
+
+        def _generate():
+            data = _el_request(api_key, voice_id, model, text, ELEVENLABS_SETTINGS)
+            if output_path:
+                with open(output_path, "wb") as f:
+                    f.write(data)
+                return output_path
+            return data
+
         return await asyncio.to_thread(_generate)
 
     async def _synthesize_edge(self, text: str, output_path: Optional[str]) -> Union[str, bytes]:
@@ -83,7 +209,8 @@ class VoiceSynthesizer:
 
     def synthesize_to_file(self, text: str, speaker: str = "Kristina") -> str:
         """Синхронный интерфейс"""
-        fd, path = tempfile.mkstemp(suffix=".mp3")
+        suffix = ".wav" if self.primary == "xtts" else ".mp3"
+        fd, path = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         
         try:
@@ -97,7 +224,8 @@ class VoiceSynthesizer:
     
     async def synthesize_to_file_async(self, text: str, speaker: str = "Kristina") -> str:
         """Асинхронная версия для bot.py"""
-        fd, path = tempfile.mkstemp(suffix=".mp3")
+        suffix = ".wav" if self.primary == "xtts" else ".mp3"
+        fd, path = tempfile.mkstemp(suffix=suffix)
         os.close(fd)
         
         result = await self.synthesize(text, path)
@@ -116,6 +244,8 @@ class VoiceSynthesizer:
             "primary": self.primary,
             "gtts_available": GTTS_AVAILABLE,
             "edge_available": EDGE_AVAILABLE,
+            "xtts_available": XTTS_AVAILABLE,
+            "elevenlabs_key_present": bool(os.getenv("KRISTINA_ELEVENLABS_API_KEY", "").strip()),
             "silero_available": False
         }
 
