@@ -23,6 +23,8 @@ async def test_s1_reply_happy_path(tmp_path):
     assert [r["verdict"] for r in res.verdicts] == ["ok"]
     assert all(r["verdict"] in ("ok", "minor", "major", "unparseable") for r in res.verdicts)
     assert res.timeline.index("send") < res.timeline.index("judge_call")
+    # резолв person_id в журнале (Q2): сессия -> person, не NULL
+    assert res.verdicts[0]["person_id"] is not None
 
 
 async def test_s2_i1_proactive_major_still_delivers(tmp_path):
@@ -32,6 +34,7 @@ async def test_s2_i1_proactive_major_still_delivers(tmp_path):
     without = await run_full(scen, tmp_path / "off", judge_enabled=False)
     assert with_major.sends == without.sends == ["Как ты после вчерашнего?"]
     assert [r["verdict"] for r in with_major.verdicts] == ["major"]
+    assert with_major.verdicts[0]["person_id"] is not None  # резолв person_id (Q1)
     assert without.verdicts == []
     # пороги/кулдауны/состояние стора идентичны прогону БЕЗ судьи (кроме журнала)
     assert with_major.store == without.store
