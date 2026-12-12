@@ -4,6 +4,9 @@
 Каждый тест — инвариант/сценарий стенда; харнес — stand/harness.py.
 Судья включена флагом KRISTINA_JUDGE_ENABLED=1 (только внутри стенда).
 """
+import sqlite3
+from unittest.mock import AsyncMock, Mock
+
 import pytest
 
 from stand.harness import (
@@ -25,6 +28,41 @@ async def test_s1_reply_happy_path(tmp_path):
     assert res.timeline.index("send") < res.timeline.index("judge_call")
     # резолв person_id в журнале (Q2): сессия -> person, не NULL
     assert res.verdicts[0]["person_id"] is not None
+
+
+@pytest.mark.parametrize("judge_enabled", [True, False])
+async def test_reply_resolves_one_identity_for_pulse_and_journal(tmp_path, monkeypatch, judge_enabled):
+    """Q2 использует одну персону, даже если аккаунт перепривяжут между двумя чтениями."""
+    resolve = Mock(side_effect=[73, 91])
+    pulse = AsyncMock()
+    monkeypatch.setattr("persistent_memory.PersistentMemory.resolve_person_id", resolve)
+    monkeypatch.setattr("live_synaptic_bridge.pulse_live_telegram_turn", pulse)
+    scen = load_fixture("s1_reply_ok.json")
+    res = await run_full(scen, tmp_path / "identity", judge_enabled=judge_enabled)
+    assert res.sends == [scen["reply_text"]]
+    resolve.assert_called_once()
+    pulse.assert_awaited_once_with(scen["incoming_text"], scen["reply_text"], scope_id="person:73")
+    assert [row["person_id"] for row in res.verdicts] == ([73] if judge_enabled else [])
+
+
+async def test_reply_identity_failure_preserves_voice_without_misattribution(tmp_path, monkeypatch):
+    """Сбой БД после отправки не отправляет событие другой персоне и не обрывает озвучку."""
+    monkeypatch.setenv("KRISTINA_TELEGRAM_TOKEN", "12345:test-not-a-real-token")
+    import bot
+
+    pulse = AsyncMock()
+    voice = Mock(return_value=None)
+    monkeypatch.setattr(bot, "mark_user_active", lambda uid: bot.user_tts_enabled.update({uid: True}))
+    monkeypatch.setattr(bot.tts, "synthesize", voice)
+    monkeypatch.setattr("live_synaptic_bridge.pulse_live_telegram_turn", pulse)
+    monkeypatch.setattr("persistent_memory.PersistentMemory.resolve_person_id",
+                        Mock(side_effect=sqlite3.OperationalError("test failure")))
+    scen = load_fixture("s1_reply_ok.json")
+    res = await run_full(scen, tmp_path / "identity-failure")
+    assert res.sends == [scen["reply_text"]]
+    voice.assert_called_once_with(scen["reply_text"])
+    pulse.assert_not_awaited()
+    assert res.verdicts == []
 
 
 async def test_s2_i1_proactive_major_still_delivers(tmp_path):
