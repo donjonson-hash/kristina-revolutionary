@@ -87,3 +87,60 @@ async def test_text_capped_at_500_chars(monkeypatch, fake_edge):
     text = fake_edge.calls[0]["text"]
     assert len(text) == 500
     assert text.endswith("...")
+
+
+class FakeXttsModel:
+    calls = []
+
+    def tts_to_file(self, **kwargs):
+        FakeXttsModel.calls.append(kwargs)
+        with open(kwargs["file_path"], "wb") as f:
+            f.write(b"FAKE_WAV")
+
+
+@pytest.fixture
+def fake_xtts(monkeypatch):
+    FakeXttsModel.calls = []
+    fake_api = types.ModuleType("TTS.api")
+    fake_api.TTS = lambda model_name: FakeXttsModel()
+    fake_pkg = types.ModuleType("TTS")
+    fake_pkg.api = fake_api
+    monkeypatch.setitem(sys.modules, "TTS", fake_pkg)
+    monkeypatch.setitem(sys.modules, "TTS.api", fake_api)
+    return FakeXttsModel
+
+
+def test_xtts_provider_selected(monkeypatch, fake_xtts):
+    mod = _reload(monkeypatch, "xtts")
+    monkeypatch.setattr(mod, "XTTS_AVAILABLE", True)
+    monkeypatch.setattr(mod, "_xtts_model", None)
+    monkeypatch.setattr(mod, "_load_xtts_model", lambda: fake_xtts())
+    tts = mod.VoiceSynthesizer()
+    assert tts.primary == "xtts"
+
+
+async def test_xtts_uses_speaker_and_delivery_params(monkeypatch, tmp_path, fake_xtts):
+    mod = _reload(monkeypatch, "xtts")
+    monkeypatch.setattr(mod, "XTTS_AVAILABLE", True)
+    monkeypatch.setattr(mod, "_xtts_model", None)
+    monkeypatch.setattr(mod, "_load_xtts_model", lambda: fake_xtts())
+    monkeypatch.delenv("KRISTINA_TTS_SPEAKER_WAV", raising=False)
+    tts = mod.VoiceSynthesizer()
+    out = tmp_path / "voice.wav"
+    result = await tts.synthesize("Привет, я Кристина", str(out))
+    assert result == str(out)
+    assert out.read_bytes() == b"FAKE_WAV"
+    call = fake_xtts.calls[0]
+    assert call["speaker_wav"] == mod.DEFAULT_XTTS_SPEAKER
+    assert call["language"] == "ru"
+    assert call["speed"] == 0.97
+    assert call["temperature"] == 0.85
+    assert call["text"] == "Привет, я Кристина"
+
+
+def test_xtts_missing_falls_back_to_gtts(monkeypatch, fake_xtts):
+    mod = _reload(monkeypatch, "xtts")
+    monkeypatch.setattr(mod, "XTTS_AVAILABLE", False)
+    tts = mod.VoiceSynthesizer()
+    assert tts.primary == "gtts"
+    assert tts.get_status()["xtts_available"] is False
