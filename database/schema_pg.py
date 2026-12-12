@@ -163,6 +163,18 @@ DDL: Sequence[str] = (
         last_proactive_at TEXT,
         updated_at TEXT NOT NULL
     )""",
+    # Этап D: журнал LLM-судьи (advisory, append-only). Паритет с SQLite.
+    """CREATE TABLE IF NOT EXISTS judge_verdicts (
+        id BIGSERIAL PRIMARY KEY,
+        person_id BIGINT,
+        event_id TEXT NOT NULL,
+        q_type TEXT NOT NULL,
+        verdict TEXT NOT NULL,
+        score DOUBLE PRECISION NOT NULL DEFAULT 0,
+        comment TEXT,
+        created_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_judge_verdicts_created ON judge_verdicts(created_at)",
 )
 
 

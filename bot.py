@@ -27,6 +27,7 @@ from cognitive_appraisal import cognitive_context
 from dialogue_state import DialogueStore, dialogue_context, proactive_block_reason, repeated_question
 from intention_cycle import (IntentionStore, IntentionWorker, intention_context,
                              research_status, research_capabilities, research_target, research_runtime_context)
+import asyncio
 from conversation_context import (
     conversation_session_id, telegram_conversation, format_conversation_history,
     format_shared_memory,
@@ -48,6 +49,7 @@ from shadow_telemetry import (
     format_shadow_report,
     shadow_time_bucket,
 )
+from judge_advisory import run_judge
 from proactive_routing import (
     PRIMARY_PROVIDER,
     deliver_proactive,
@@ -429,6 +431,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE,
         response_text = "Извини, ошибка. Попробуй ещё раз."
 
     await update.message.reply_text(response_text)
+
+    # Этап D: пост-оценка ответа судьёй (advisory, I1/I2) — асинхронно и
+    # ПОСЛЕ доставки; вердикт уходит только в журнал.
+    asyncio.create_task(_judge_async(
+        q_type="reply",
+        event_id=f"reply:{session_id}:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+        person_id=None,
+        context_text=f"ВХОДЯЩЕЕ: {message_text}\nОТПРАВЛЕННЫЙ ОТВЕТ: {response_text}",
+    ))
+
     from live_synaptic_bridge import pulse_live_telegram_turn
     from identity_scope import interaction_scope
     await pulse_live_telegram_turn(
@@ -546,6 +558,39 @@ def setup_weekly_trends(application):
             name=f"weekly_trends_{weekday}",
         )
         logger.info(f"📅 TrendScout report scheduled (day {weekday}), first run: {first.isoformat()}")
+
+
+async def _judge_async(*, q_type: str, event_id: str, person_id, context_text: str) -> None:
+    """Этап D: пост-оценка судьёй — STRICTLY advisory (I1/I2).
+
+    Запускается fire-and-forget ПОСЛЕ доставки; вердикт уходит только в
+    журнал judge_verdicts (никогда не влияет на доставку/пороги/обучение).
+    Любой сбой судьи живёт внутри judge_advisory.run_judge.
+
+    Флаг KRISTINA_JUDGE_ENABLED (дефолт OFF): судья не включается молча —
+    в тестах/стенде врезки не трогают контур (нет второго LLM-вызова).
+    """
+    if os.getenv("KRISTINA_JUDGE_ENABLED", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return
+
+    async def _complete(system: str, user: str) -> str:
+        return await ai.chat(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            temperature=0.2,
+            max_tokens=200,
+        )
+
+    try:
+        await run_judge(
+            _complete,
+            q_type=q_type,  # type: ignore[arg-type]
+            event_id=event_id,
+            person_id=person_id,
+            context_text=context_text,
+            store=router.memory,
+        )
+    except Exception:  # I2: судья никогда не трогает контур доставки
+        logger.exception("judge advisory failed (ignored)")
 
 
 async def generate_autonomous_message(
@@ -922,6 +967,18 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                 # куда сообщение ушло (фолбэк возвращает основной канал).
                 touch_session = session_id if delivered_channel == PRIMARY_PROVIDER else target_session
                 await run_sqlite_nonblocking(lambda: router.memory.record_person_proactive(session_id))
+
+                # Этап D: пост-оценка проактива судьёй (advisory, I1/I2) —
+                # асинхронно и ПОСЛЕ доставки; вердикт уходит только в журнал.
+                asyncio.create_task(_judge_async(
+                    q_type="proactive",
+                    event_id=f"proactive:{session_id}:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+                    person_id=None,
+                    context_text=(
+                        f"ТРИГГЕР (внутренний импульс): {decision.intention}\n"
+                        f"ОТПРАВЛЕННОЕ СООБЩЕНИЕ: {message}"
+                    ),
+                ))
                 await run_sqlite_nonblocking(lambda: router.memory.record_person_interaction(touch_session))
                 if not committed:
                     logger.warning("Proactive delivered but dialogue commit unavailable chat=%s", chat_id)
