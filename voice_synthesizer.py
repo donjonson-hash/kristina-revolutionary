@@ -98,6 +98,8 @@ def _el_request(api_key: str, voice_id: str, model: str, text: str,
         f"?output_format=mp3_44100_128", method="POST")
     req.add_header("xi-api-key", api_key)
     req.add_header("Content-Type", "application/json")
+    # workers.dev режет дефолтный python-urllib UA бот-защитой (error 1010)
+    req.add_header("User-Agent", "kristina-voice/1.0")
     if relay_token:
         req.add_header("x-relay-token", relay_token)
     req.data = json.dumps({"text": text, "model_id": model,
