@@ -23,4 +23,7 @@ psycopg[binary,pool]>=3.1
 
 # Reproducible JSON Schema experiments (date/date-time format assertions)
 jsonschema[format-nongpl]==4.26.0
+
+# TTS: голос Кристины v1 (Ava Multilingual) — провайдер edge
+edge-tts>=6.1.0
 kristina-brain-core[postgres] @ git+https://github.com/donjonson-hash/kristina-brain-core.git@v1.14.0
