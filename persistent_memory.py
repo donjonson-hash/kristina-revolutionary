@@ -211,6 +211,25 @@ class PersistentMemory:
             )
         """)
 
+        # Этап D: журнал LLM-судьи (advisory). Append-only: повторная оценка
+        # события дописывает строку (I5), вердикты ни на что не влияют (I6).
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS judge_verdicts (
+                id INTEGER PRIMARY KEY,
+                person_id INTEGER,
+                event_id TEXT NOT NULL,
+                q_type TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                score REAL NOT NULL DEFAULT 0,
+                comment TEXT,
+                created_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_judge_verdicts_created"
+            " ON judge_verdicts(created_at)"
+        )
+
         # Stage C2: TTL архивирует сообщения сюда вместо удаления.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS messages_archive (
@@ -332,6 +351,61 @@ class PersistentMemory:
             "last_active_account_id": row[1],
             "last_proactive_at": row[2],
         }
+
+    def insert_judge_verdict(
+        self,
+        *,
+        person_id: Optional[int],
+        event_id: str,
+        q_type: str,
+        verdict: str,
+        score: float,
+        comment: str,
+    ) -> int:
+        """Этап D: строка журнала LLM-судьи (append-only, I5).
+
+        Вердикты — только для разбора (I6): никакой контур не читает их
+        для доставки, порогов или обучения.
+        """
+        conn = self._get_connection()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        cur = conn.execute(
+            "INSERT INTO judge_verdicts"
+            " (person_id, event_id, q_type, verdict, score, comment, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                int(person_id) if person_id is not None else None,
+                str(event_id),
+                str(q_type),
+                str(verdict),
+                float(score),
+                str(comment),
+                now_iso,
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid or 0)
+
+    def get_judge_verdicts(self, event_id: str) -> list:
+        """Журнал судьи по событию (для разбора/тестов; append-only I5)."""
+        conn = self._get_connection()
+        rows = conn.execute(
+            "SELECT id, person_id, q_type, verdict, score, comment, created_at"
+            " FROM judge_verdicts WHERE event_id = ? ORDER BY id",
+            (str(event_id),),
+        ).fetchall()
+        return [
+            {
+                "id": r[0],
+                "person_id": r[1],
+                "q_type": r[2],
+                "verdict": r[3],
+                "score": r[4],
+                "comment": r[5],
+                "created_at": r[6],
+            }
+            for r in rows
+        ]
 
     def session_id_for_account(self, account_id: str) -> Optional[str]:
         """Существующая сессия аккаунта ``provider:external_id`` (самая свежая).
