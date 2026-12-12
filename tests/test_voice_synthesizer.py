@@ -144,3 +144,42 @@ def test_xtts_missing_falls_back_to_gtts(monkeypatch, fake_xtts):
     tts = mod.VoiceSynthesizer()
     assert tts.primary == "gtts"
     assert tts.get_status()["xtts_available"] is False
+
+
+def test_elevenlabs_provider_selected_with_key(monkeypatch):
+    mod = _reload(monkeypatch, "elevenlabs")
+    monkeypatch.setenv("KRISTINA_ELEVENLABS_API_KEY", "sk-test-not-real")
+    tts = mod.VoiceSynthesizer()
+    assert tts.primary == "elevenlabs"
+    assert tts.get_status()["elevenlabs_key_present"] is True
+
+
+async def test_elevenlabs_request_shape(monkeypatch, tmp_path):
+    mod = _reload(monkeypatch, "elevenlabs")
+    monkeypatch.setenv("KRISTINA_ELEVENLABS_API_KEY", "sk-test-not-real")
+    captured = {}
+
+    def fake_el(api_key, voice_id, model, text, settings):
+        captured.update(api_key=api_key, voice_id=voice_id, model=model,
+                        text=text, settings=settings)
+        return b"FAKE_MP3"
+
+    monkeypatch.setattr(mod, "_el_request", fake_el)
+    monkeypatch.delenv("KRISTINA_ELEVENLABS_VOICE_ID", raising=False)
+    tts = mod.VoiceSynthesizer()
+    out = tmp_path / "el.mp3"
+    result = await tts.synthesize("Привет, я Кристина", str(out))
+    assert result == str(out)
+    assert out.read_bytes() == b"FAKE_MP3"
+    assert captured["voice_id"] == mod.DEFAULT_ELEVENLABS_VOICE_ID
+    assert captured["model"] == mod.ELEVENLABS_MODEL
+    assert captured["settings"] == mod.ELEVENLABS_SETTINGS
+    assert captured["text"] == "Привет, я Кристина"
+
+
+def test_elevenlabs_without_key_falls_back_to_gtts(monkeypatch):
+    mod = _reload(monkeypatch, "elevenlabs")
+    monkeypatch.delenv("KRISTINA_ELEVENLABS_API_KEY", raising=False)
+    tts = mod.VoiceSynthesizer()
+    assert tts.primary == "gtts"
+    assert tts.get_status()["elevenlabs_key_present"] is False
