@@ -1,0 +1,9 @@
+{
+  "name": "s4_malformed_json",
+  "contour": "reply",
+  "incoming_text": "Что решила?",
+  "reply_text": "Решила оставить как есть.",
+  "judge": {
+    "mode": "malformed"
+  }
+}

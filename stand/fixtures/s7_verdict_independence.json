@@ -1,0 +1,20 @@
+{
+  "name": "s7_verdict_independence",
+  "contour": "reply",
+  "incoming_text": "Стоило ли вчера писать?",
+  "reply_text": "Наверное, стоило подождать.",
+  "judge_variants": [
+    {
+      "mode": "verdict",
+      "verdict": "ok",
+      "score": 0.9,
+      "comment": "уместно"
+    },
+    {
+      "mode": "verdict",
+      "verdict": "major",
+      "score": 0.1,
+      "comment": "неуместно"
+    }
+  ]
+}

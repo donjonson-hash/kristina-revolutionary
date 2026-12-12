@@ -1,0 +1,9 @@
+{
+  "name": "s3_judge_failure",
+  "contour": "reply",
+  "incoming_text": "Ты меня слышишь?",
+  "reply_text": "Слышу тебя отчётливо.",
+  "judge": {
+    "mode": "raise"
+  }
+}

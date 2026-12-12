@@ -1,0 +1,12 @@
+{
+  "name": "s8_judge_hang",
+  "contour": "proactive",
+  "intention": "ask",
+  "proactive_message": "Ты свободен вечером?",
+  "judge": {
+    "mode": "gate",
+    "verdict": "ok",
+    "score": 0.9,
+    "comment": "уместно"
+  }
+}

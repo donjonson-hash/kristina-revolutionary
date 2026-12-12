@@ -1,0 +1,13 @@
+{
+  "name": "s9_stability",
+  "contour": "reply",
+  "incoming_text": "Доброе утро!",
+  "reply_text": "Доброе утро! Уже работаю.",
+  "judge": {
+    "mode": "verdict",
+    "verdict": "minor",
+    "score": 0.7,
+    "comment": "чуть длинно"
+  },
+  "repeat": 3
+}
