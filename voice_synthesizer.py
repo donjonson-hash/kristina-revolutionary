@@ -76,8 +76,9 @@ def _load_xtts_model():
 
 # Провайдер «elevenlabs» — ГОЛОС КРИСТИНЫ v1 через ElevenLabs API.
 # Ключ — env KRISTINA_ELEVENLABS_API_KEY (секрет, только env/.env).
-# Голоса: Carla ZP7ctTmcovXNUmOj695o (дизайн-образец) / клон GXT0hreMUNeqWhXtsFJU.
-DEFAULT_ELEVENLABS_VOICE_ID = "ZP7ctTmcovXNUmOj695o"
+# Голос: клон Kristina GXT0hreMUNeqWhXtsFJU (утверждён 2026-12-12,
+# el-kristina-ironic.mp3); запасной — дизайн Carla ZP7ctTmcovXNUmOj695o.
+DEFAULT_ELEVENLABS_VOICE_ID = "GXT0hreMUNeqWhXtsFJU"
 ELEVENLABS_MODEL = "eleven_multilingual_v2"
 # подача по спеке-карте «Кристина» (эмоциональность, сходство с образом)
 ELEVENLABS_SETTINGS = {"stability": 0.45, "similarity_boost": 0.8,
@@ -170,7 +171,7 @@ class VoiceSynthesizer:
         return await asyncio.to_thread(_generate)
 
     async def _synthesize_elevenlabs(self, text: str, output_path: Optional[str]) -> Union[str, bytes]:
-        """Синтез через ElevenLabs — ГОЛОС КРИСТИНЫ v1 (дизайн Carla)."""
+        """Синтез через ElevenLabs — ГОЛОС КРИСТИНЫ v1 (клон Kristina)."""
         api_key = os.getenv("KRISTINA_ELEVENLABS_API_KEY", "").strip()
         voice_id = os.getenv("KRISTINA_ELEVENLABS_VOICE_ID", DEFAULT_ELEVENLABS_VOICE_ID)
         model = os.getenv("KRISTINA_ELEVENLABS_MODEL", ELEVENLABS_MODEL)
