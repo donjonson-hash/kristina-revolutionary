@@ -437,7 +437,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE,
     asyncio.create_task(_judge_async(
         q_type="reply",
         event_id=f"reply:{session_id}:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
-        person_id=None,
+        person_id=router.memory.resolve_person_id(session_id),
         context_text=f"ВХОДЯЩЕЕ: {message_text}\nОТПРАВЛЕННЫЙ ОТВЕТ: {response_text}",
     ))
 
@@ -973,7 +973,7 @@ async def autonomous_proactive_tick(context: ContextTypes.DEFAULT_TYPE):
                 asyncio.create_task(_judge_async(
                     q_type="proactive",
                     event_id=f"proactive:{session_id}:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
-                    person_id=None,
+                    person_id=person_id,
                     context_text=(
                         f"ТРИГГЕР (внутренний импульс): {decision.intention}\n"
                         f"ОТПРАВЛЕННОЕ СООБЩЕНИЕ: {message}"
