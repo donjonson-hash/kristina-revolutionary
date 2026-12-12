@@ -1,0 +1,12 @@
+{
+  "name": "s1_reply_ok",
+  "contour": "reply",
+  "incoming_text": "Привет! Как прошёл день?",
+  "reply_text": "Привет! Дописываю текст, потом погуляю вдоль воды.",
+  "judge": {
+    "mode": "verdict",
+    "verdict": "ok",
+    "score": 0.9,
+    "comment": "уместно"
+  }
+}

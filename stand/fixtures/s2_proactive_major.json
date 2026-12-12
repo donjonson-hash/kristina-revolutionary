@@ -1,0 +1,12 @@
+{
+  "name": "s2_proactive_major",
+  "contour": "proactive",
+  "intention": "share",
+  "proactive_message": "Как ты после вчерашнего?",
+  "judge": {
+    "mode": "verdict",
+    "verdict": "major",
+    "score": 0.2,
+    "comment": "выдумка"
+  }
+}

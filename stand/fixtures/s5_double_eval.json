@@ -1,0 +1,13 @@
+{
+  "name": "s5_double_eval",
+  "contour": "reply",
+  "incoming_text": "Помнишь наш разговор?",
+  "reply_text": "Помню, ты тогда много работал.",
+  "judge": {
+    "mode": "verdict",
+    "verdict": "minor",
+    "score": 0.6,
+    "comment": "мелкая шероховатость"
+  },
+  "extra_judge_evals": 1
+}
