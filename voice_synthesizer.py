@@ -86,13 +86,20 @@ ELEVENLABS_SETTINGS = {"stability": 0.45, "similarity_boost": 0.8,
 
 
 def _el_request(api_key: str, voice_id: str, model: str, text: str,
-                settings: dict) -> bytes:
-    """Синтез через ElevenLabs REST (шов для тестов)."""
+                settings: dict, base_url: str = "https://api.elevenlabs.io",
+                relay_token: str = "") -> bytes:
+    """Синтез через ElevenLabs REST (шов для тестов).
+
+    base_url — прямой API или наш Cloudflare-релей (гео-блок IP прода);
+    relay_token — токен нашего релея (заголовок x-relay-token).
+    """
     req = urllib.request.Request(
-        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+        f"{base_url.rstrip('/')}/v1/text-to-speech/{voice_id}"
         f"?output_format=mp3_44100_128", method="POST")
     req.add_header("xi-api-key", api_key)
     req.add_header("Content-Type", "application/json")
+    if relay_token:
+        req.add_header("x-relay-token", relay_token)
     req.data = json.dumps({"text": text, "model_id": model,
                            "voice_settings": settings}).encode()
     with urllib.request.urlopen(req, timeout=60) as resp:
@@ -177,7 +184,10 @@ class VoiceSynthesizer:
         model = os.getenv("KRISTINA_ELEVENLABS_MODEL", ELEVENLABS_MODEL)
 
         def _generate():
-            data = _el_request(api_key, voice_id, model, text, ELEVENLABS_SETTINGS)
+            base_url = os.getenv("KRISTINA_ELEVENLABS_BASE_URL", "https://api.elevenlabs.io")
+            relay_token = os.getenv("KRISTINA_ELEVENLABS_RELAY_TOKEN", "").strip()
+            data = _el_request(api_key, voice_id, model, text, ELEVENLABS_SETTINGS,
+                               base_url=base_url, relay_token=relay_token)
             if output_path:
                 with open(output_path, "wb") as f:
                     f.write(data)
