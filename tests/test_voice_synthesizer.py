@@ -156,16 +156,19 @@ def test_elevenlabs_provider_selected_with_key(monkeypatch):
 
 async def test_elevenlabs_request_shape(monkeypatch, tmp_path):
     mod = _reload(monkeypatch, "elevenlabs")
-    monkeypatch.setenv("KRISTINA_ELEVENLABS_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("KRISTINA_ELEVENLABS_API_KEY", "***")
     captured = {}
 
-    def fake_el(api_key, voice_id, model, text, settings):
+    def fake_el(api_key, voice_id, model, text, settings, base_url="", relay_token=""):
         captured.update(api_key=api_key, voice_id=voice_id, model=model,
-                        text=text, settings=settings)
+                        text=text, settings=settings,
+                        base_url=base_url, relay_token=relay_token)
         return b"FAKE_MP3"
 
     monkeypatch.setattr(mod, "_el_request", fake_el)
     monkeypatch.delenv("KRISTINA_ELEVENLABS_VOICE_ID", raising=False)
+    monkeypatch.delenv("KRISTINA_ELEVENLABS_BASE_URL", raising=False)
+    monkeypatch.delenv("KRISTINA_ELEVENLABS_RELAY_TOKEN", raising=False)
     tts = mod.VoiceSynthesizer()
     out = tmp_path / "el.mp3"
     result = await tts.synthesize("Привет, я Кристина", str(out))
@@ -175,6 +178,26 @@ async def test_elevenlabs_request_shape(monkeypatch, tmp_path):
     assert captured["model"] == mod.ELEVENLABS_MODEL
     assert captured["settings"] == mod.ELEVENLABS_SETTINGS
     assert captured["text"] == "Привет, я Кристина"
+    assert captured["base_url"] == "https://api.elevenlabs.io"
+    assert captured["relay_token"] == ""
+
+
+async def test_elevenlabs_relay_override(monkeypatch, tmp_path):
+    mod = _reload(monkeypatch, "elevenlabs")
+    monkeypatch.setenv("KRISTINA_ELEVENLABS_API_KEY", "***")
+    monkeypatch.setenv("KRISTINA_ELEVENLABS_BASE_URL", "https://relay.example.workers.dev/")
+    monkeypatch.setenv("KRISTINA_ELEVENLABS_RELAY_TOKEN", "tok-123")
+    captured = {}
+
+    def fake_el(api_key, voice_id, model, text, settings, base_url="", relay_token=""):
+        captured.update(base_url=base_url, relay_token=relay_token)
+        return b"FAKE_MP3"
+
+    monkeypatch.setattr(mod, "_el_request", fake_el)
+    tts = mod.VoiceSynthesizer()
+    await tts.synthesize("Привет", str(tmp_path / "el.mp3"))
+    assert captured["base_url"] == "https://relay.example.workers.dev/"
+    assert captured["relay_token"] == "tok-123"
 
 
 def test_elevenlabs_without_key_falls_back_to_gtts(monkeypatch):
