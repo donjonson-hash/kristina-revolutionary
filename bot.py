@@ -432,20 +432,22 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     await update.message.reply_text(response_text)
 
-    # Этап D: пост-оценка ответа судьёй (advisory, I1/I2) — асинхронно и
-    # ПОСЛЕ доставки; вердикт уходит только в журнал.
-    asyncio.create_task(_judge_async(
-        q_type="reply",
-        event_id=f"reply:{session_id}:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
-        person_id=router.memory.resolve_person_id(session_id),
-        context_text=f"ВХОДЯЩЕЕ: {message_text}\nОТПРАВЛЕННЫЙ ОТВЕТ: {response_text}",
-    ))
-
+    # Одна привязка на ход для импульса и журнала. Сбой БД не означает анонимную сессию.
+    from identity_scope import interaction_scope, person_id_from_scope
     from live_synaptic_bridge import pulse_live_telegram_turn
-    from identity_scope import interaction_scope
-    await pulse_live_telegram_turn(
-        message_text, response_text, scope_id=interaction_scope(session_id, router.memory)
-    )
+    try:
+        scope_id = await run_sqlite_nonblocking(lambda: interaction_scope(session_id, router.memory))
+    except Exception as exc:
+        logger.warning("Reply identity unavailable, skipping pulse and judge: %s", type(exc).__name__)
+    else:
+        # Этап D: после доставки вердикт уходит только в журнал.
+        asyncio.create_task(_judge_async(
+            q_type="reply",
+            event_id=f"reply:{session_id}:{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}",
+            person_id=person_id_from_scope(scope_id),
+            context_text=f"ВХОДЯЩЕЕ: {message_text}\nОТПРАВЛЕННЫЙ ОТВЕТ: {response_text}",
+        ))
+        await pulse_live_telegram_turn(message_text, response_text, scope_id=scope_id)
 
     if user_tts_enabled.get(user_id, False):
         try:
