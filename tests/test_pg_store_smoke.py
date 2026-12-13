@@ -55,6 +55,27 @@ def test_person_resolution_is_idempotent(pg_memory):
     assert anon is None
 
 
+def test_expired_raw_by_person_sees_dict_rows_on_pg(pg_memory):
+    """C2: dict-подобные строки PG-фасада не должны терять сырьё (замерено 2026-12-13)."""
+    session = '["telegram", "200", "603"]'
+    pg_memory.save_exchange(session, "старая реплика", "ответ", channel="telegram")
+    pg_memory.resolve_person_id(session)
+    conn = pg_memory._get_connection()
+    conn.execute("UPDATE messages SET timestamp = '2026-01-01T00:00:00+00:00'")
+    person_id = pg_memory.resolve_person_id(session)
+
+    batches = pg_memory.expired_raw_by_person(30)
+    assert person_id in batches  # на PG-фасаде строки не должны отсеваться
+    assert len(batches[person_id]["entries"]) == 2
+
+    pg_memory.update_person_digest(person_id, "Выжимка.")
+    assert pg_memory.get_person_digest(person_id) == "Выжимка."
+    erased = pg_memory.erase_expired_raw(
+        person_id, batches[person_id]["sessions"], batches[person_id]["cutoff"])
+    assert erased == 2
+    assert pg_memory.get_stats()["total_messages"] == 0
+
+
 def test_known_people_and_forget(pg_memory):
     a = '["telegram", "200", "603"]'
     b = '["telegram", "200", "604"]'
