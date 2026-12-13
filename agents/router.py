@@ -7,7 +7,7 @@ from .base_agent import BaseAgent, AgentResponse
 from github_readonly import GitHubReadOnlyTool, extract_github_repo_url
 from conversation_context import (
     conversation_session_id, format_shared_memory, extract_name_candidates,
-    format_memory_lookup, format_known_people,
+    format_memory_lookup, format_known_people, format_person_digest,
 )
 from intention_cycle import IntentionStore, research_target
 from repository_research import extract_research_target
@@ -189,6 +189,8 @@ class AgentRouter:
                 for name in extract_name_candidates(user_input))
             context["known_people"] = format_known_people(
                 self.memory.known_people(session_id))
+            context["person_digest"] = format_person_digest(
+                self.memory.person_digest(session_id))
             context["interest"] = self.memory.get_interest(session_id)
             context["intention"] = IntentionStore(self.memory).get_current(session_id)
             context['research_availability'] = IntentionStore(self.memory).availability(session_id)

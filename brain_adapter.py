@@ -161,6 +161,15 @@ class KristinaBrain:
             await self.engine.shutdown()
             self._started = False
 
+    async def wipe_person_scope(self, person_scope: str) -> dict[str, int]:
+        """Hard Wipe (C2): стирает состояние мозга персоны person:{id}.
+
+        Удаляет строки таблиц с колонкой scope_id по скоупу и журнал событий
+        по хешу скоупа (session_sha256). Соматический скоуп kristina:core
+        не затрагивается — стирается только реляционный уровень персоны.
+        """
+        return await asyncio.to_thread(_wipe_scope_sync, self.db_path, person_scope)
+
     # -- turns --------------------------------------------------------------------------
 
     async def process_message(
@@ -319,6 +328,35 @@ class KristinaBrain:
 
 def _scope_hash(scope: str) -> str:
     return hashlib.sha256(scope.encode("utf-8")).hexdigest()
+
+
+def _wipe_scope_sync(db_path: Path, person_scope: str) -> dict[str, int]:
+    """Синхронное стирание скоупа из brain-БД (для wipe_person_scope, C2).
+
+    Динамически находит таблицы по колонкам: scope_id — прямой ключ скоупа,
+    session_sha256 — журнал событий (хеш того же скоупа).
+    """
+    import sqlite3
+
+    key = _scope_hash(person_scope)
+    deleted: dict[str, int] = {}
+    con = sqlite3.connect(str(db_path))
+    try:
+        tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        for table in tables:
+            cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
+            if "scope_id" in cols:
+                n = con.execute(f"DELETE FROM {table} WHERE scope_id = ?", (person_scope,)).rowcount
+            elif "session_sha256" in cols:
+                n = con.execute(f"DELETE FROM {table} WHERE session_sha256 = ?", (key,)).rowcount
+            else:
+                continue
+            if n:
+                deleted[table] = n
+        con.commit()
+    finally:
+        con.close()
+    return deleted
 
 
 _kristina_brain: Optional[KristinaBrain] = None

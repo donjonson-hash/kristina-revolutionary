@@ -175,6 +175,12 @@ DDL: Sequence[str] = (
         created_at TEXT NOT NULL
     )""",
     "CREATE INDEX IF NOT EXISTS idx_judge_verdicts_created ON judge_verdicts(created_at)",
+    # C2 (режим 1): выжимка стабильных фактов и границ общения (TTL-дистилляция).
+    """CREATE TABLE IF NOT EXISTS person_semantic_digest (
+        person_id BIGINT PRIMARY KEY,
+        digest TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+    )""",
 )
 
 

@@ -307,6 +307,12 @@ async def forget_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Безвозвратно. Подтверди: /forgetme confirm"
         )
     elif status == "forgotten":
+        try:
+            from brain_adapter import get_kristina_brain
+            from identity_scope import person_scope
+            await get_kristina_brain().wipe_person_scope(person_scope(result["person_id"]))
+        except Exception:
+            logger.exception("Brain scope wipe failed for /forgetme")
         await update.message.reply_text("🗑 Данные удалены. Спасибо, что был с нами.")
     else:
         await update.message.reply_text("Для этого чата данных не найдено.")
@@ -1060,11 +1066,46 @@ async def _post_shutdown(_application) -> None:
     await close_shared_ai_client()
 
 
+async def _post_init(application) -> None:
+    """C2: фоновая TTL-дистилляция (флаг KRISTINA_TTL_DISTILL, дефолт OFF).
+
+    При OFF поведение TTL не меняется (архивация в messages_archive как
+    раньше). При ON сырьё старше KRISTINA_MEMORY_TTL_DAYS дистиллируется в
+    person_semantic_digest и стирается (docs/ttl-two-mode-spec.md).
+    """
+    if os.getenv("KRISTINA_TTL_DISTILL", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return
+    try:
+        ttl_days = int(os.getenv("KRISTINA_MEMORY_TTL_DAYS", "0") or 0)
+    except ValueError:
+        ttl_days = 0
+    if ttl_days <= 0:
+        return
+
+    async def _complete(system: str, user: str) -> str:
+        return await ai.chat(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            temperature=0.2,
+            max_tokens=800,
+        )
+
+    async def _run() -> None:
+        try:
+            from ttl_distiller import run_ttl_distillation
+            report = await run_ttl_distillation(router.memory, _complete, days=ttl_days)
+            logger.info("TTL distillation finished: %s", report)
+        except Exception:
+            logger.exception("TTL distillation failed")
+
+    asyncio.create_task(_run())
+
+
 def main():
     init_agents()
     restore_telegram_runtime()
     application = Application.builder().token(KRISTINA_TELEGRAM_TOKEN).build()
     application.add_error_handler(on_telegram_error)
+    application.post_init = _post_init
 
     setup_proactive_messaging(application)
     setup_weekly_trends(application)

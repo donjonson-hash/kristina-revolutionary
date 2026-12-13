@@ -250,3 +250,16 @@ async def test_prompt_never_borrows_third_party_identity(monkeypatch, memory):
     assert "три месяца назад" not in prompt
     assert "ТЕКУЩИЙ СОБЕСЕДНИК" in prompt
     assert "третьи лица" in prompt
+
+
+# ─── C2: /forgetme стирает и выжимку памяти (I5) ─────────────────
+
+def test_forget_person_erases_semantic_digest(memory):
+    memory.save_exchange(session_for(KRIS), "Привет", "Здравствуй")
+    person_id = memory.resolve_person_id(session_for(KRIS))
+    memory.update_person_digest(person_id, "Выжимка: любит кофе.")
+    assert memory.person_digest(session_for(KRIS)) == "Выжимка: любит кофе."
+    result = memory.forget_person(session_for(KRIS), confirmed=True)
+    assert result["status"] == "forgotten"
+    assert result["deleted"]["person_semantic_digest"] == 1
+    assert memory.person_digest(session_for(KRIS)) == ""

@@ -117,6 +117,19 @@ def format_known_people(people: Optional[list], max_chars: int = 400) -> str:
     )
 
 
+def format_person_digest(digest: str, max_chars: int = 2000) -> str:
+    """Выжимка памяти C2: стабильные факты и границы общения (пересказом).
+
+    Появляется после TTL-дистилляции, когда сырые логи переписки уже
+    стёрты (docs/ttl-two-mode-spec.md).
+    """
+    text = str(digest or "").strip()[:max_chars]
+    if not text:
+        return ""
+    return ("\n\nСТАБИЛЬНЫЕ ФАКТЫ И ГРАНИЦЫ ОБЩЕНИЯ "
+            "(из памяти о собеседнике — пересказ, не цитаты):\n" + text)
+
+
 def extract_name_candidates(text: str, limit: int = 3) -> list:
     """Capitalized word candidates (likely person names) from user input.
 
