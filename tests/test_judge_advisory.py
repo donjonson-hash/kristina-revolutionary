@@ -162,3 +162,11 @@ def test_user_payload_passthrough_no_pii_added() -> None:
     _run(run_judge(llm.complete, q_type="reply", event_id="e6", person_id=77,
                    context_text=ctx, store=store))
     assert store.calls == ["insert_judge_verdict"]
+
+
+def test_judge_system_treats_templateness_as_weighted_defect() -> None:
+    """Шаблонность — явный дефект с весом (слепая зона пилота: шаблон -> ok 0.8)."""
+    assert "ШАБЛОННОСТЬ" in JUDGE_SYSTEM
+    assert "минимум minor" in JUDGE_SYSTEM
+    assert "minor — шероховатость или шаблонность" in JUDGE_SYSTEM
+    assert "полная шаблонность" in JUDGE_SYSTEM
