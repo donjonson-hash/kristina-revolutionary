@@ -207,7 +207,8 @@ def test_store_tables_scope():
     assert "telegram_proactive_history" in names
     assert "messages_archive" in names  # Stage C2: TTL-архив
     assert "person_proactive_state" in names  # C1: ключ кулдауна person_id
-    assert len(names) == 20  # +judge_verdicts (Этап D: журнал LLM-судьи)
+    assert "person_semantic_digest" in names  # C2: выжимка памяти (TTL-дистилляция)
+    assert len(names) == 21  # +judge_verdicts (Этап D) +person_semantic_digest (C2)
 
 
 def test_unknown_sqlite_tables_are_still_skipped(tmp_path):

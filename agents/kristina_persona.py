@@ -234,6 +234,7 @@ class KristinaPersonaAgent(BaseAgent):
             f'\n\nСООБЩЕНИЕ СОБЕСЕДНИКА: "{user_input}"'
             f"{context.get('memory_lookup') or ''}"
             f"{context.get('known_people') or ''}"
+            f"{context.get('person_digest') or ''}"
             f"\n\nТЕКУЩИЙ СОБЕСЕДНИК — человек из ЭТОГО чата. Его имя и факты о нём "
             f"— только из ИСТОРИИ этого чата или ОБЩЕЙ ПАМЯТИ (его же других "
             f"переписок). Если он не называл себя — не угадывай имя и не подставляй "

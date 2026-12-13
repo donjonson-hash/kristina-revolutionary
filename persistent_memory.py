@@ -3,8 +3,9 @@ import re
 import sqlite3
 import json
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Optional
 import threading
+from collections.abc import Sequence
+from typing import List, Dict, Optional
 
 DB_PATH = "kristina_memory.db"
 
@@ -207,6 +208,17 @@ class PersistentMemory:
                 last_interaction_at TEXT,
                 last_active_account_id TEXT,
                 last_proactive_at TEXT,
+                updated_at TEXT NOT NULL
+            )
+        """)
+
+        # C2 (режим 1): выжимка стабильных фактов и границ общения — после
+        # дистилляции сырые логи переписки физически стираются
+        # (docs/ttl-two-mode-spec.md, I1/I2).
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS person_semantic_digest (
+                person_id INTEGER PRIMARY KEY,
+                digest TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             )
         """)
@@ -651,6 +663,8 @@ class PersistentMemory:
                 "DELETE FROM person_accounts WHERE person_id = ?", (person_id,)).rowcount
             deleted["persons"] = conn.execute(
                 "DELETE FROM persons WHERE person_id = ?", (person_id,)).rowcount
+            deleted["person_semantic_digest"] = conn.execute(
+                "DELETE FROM person_semantic_digest WHERE person_id = ?", (person_id,)).rowcount
             self._log_person_op(conn, person_id, "forgetme")
         return {"status": "forgotten", "person_id": person_id, "deleted": deleted}
 
@@ -681,6 +695,98 @@ class PersistentMemory:
                 self._log_person_op(conn, 0, "ttl_compact")
         return {"cutoff": cutoff, "archived": moved, "messages": n_msg,
                 "interests": n_int}
+
+    # ── C2 (режим 1): TTL-дистилляция в person_semantic_digest ──────────
+
+    def get_person_digest(self, person_id: int) -> str:
+        """Выжимка стабильных фактов и границ общения; '' — если ещё нет."""
+        conn = self._get_connection()
+        row = conn.execute(
+            "SELECT digest FROM person_semantic_digest WHERE person_id = ?",
+            (person_id,),
+        ).fetchone()
+        return str(row[0]) if row else ""
+
+    def person_digest(self, session_id: str) -> str:
+        """Выжимка памяти по сессии (пустая строка — если person не найден)."""
+        account = parse_account(session_id)
+        if account is None:
+            return ""
+        person_id = self._lookup_person_id(account)
+        return self.get_person_digest(person_id) if person_id is not None else ""
+
+    def update_person_digest(self, person_id: int, digest: str) -> None:
+        """Пишет выжимку (durable ДО стирания сырья — I1)."""
+        conn = self._get_connection()
+        now = datetime.now(timezone.utc).isoformat()
+        with conn:
+            conn.execute(
+                "INSERT INTO person_semantic_digest (person_id, digest, updated_at)"
+                " VALUES (?, ?, ?)"
+                " ON CONFLICT(person_id) DO UPDATE SET digest = excluded.digest,"
+                " updated_at = excluded.updated_at",
+                (person_id, digest, now),
+            )
+
+    def expired_raw_by_person(self, days: int) -> Dict[int, Dict]:
+        """Сырьё старше TTL по person из messages и messages_archive.
+
+        Сессии без person-маппинга не возвращаются — их сырьё остаётся
+        нетронутым (безопасное умолчание, карта непроверенного спеки).
+        """
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        conn = self._get_connection()
+        session_person = {
+            str(r[0]): int(r[1])
+            for r in conn.execute("SELECT session_id, person_id FROM session_persons").fetchall()
+        }
+        batches: Dict[int, Dict] = {}
+        for table in ("messages", "messages_archive"):
+            rows = conn.execute(
+                f"SELECT session_id, timestamp, role, content FROM {table} WHERE timestamp < ?",
+                (cutoff,),
+            ).fetchall()
+            for sid, ts, role, content in rows:
+                person_id = session_person.get(str(sid))
+                if person_id is None:
+                    continue
+                batch = batches.setdefault(person_id, {
+                    "cutoff": cutoff,
+                    "sessions": set(),
+                    "entries": [],
+                    "old_digest": self.get_person_digest(person_id),
+                })
+                batch["sessions"].add(str(sid))
+                batch["entries"].append((str(ts or ""), str(role or ""), str(content or "")))
+        for batch in batches.values():
+            batch["sessions"] = sorted(batch["sessions"])
+            batch["entries"].sort()
+        return batches
+
+    def erase_expired_raw(self, person_id: int, sessions: Sequence[str], cutoff: str) -> int:
+        """Физически стирает сырые логи старше cutoff по сессиям person.
+
+        Вызывается строго ПОСЛЕ записи выжимки (I1). Возвращает число
+        стёртых строк из messages и messages_archive.
+        """
+        if not sessions:
+            return 0
+        marks = ",".join("?" * len(sessions))
+        conn = self._get_connection()
+        deleted = 0
+        with conn:
+            for table in ("messages", "messages_archive"):
+                deleted += conn.execute(
+                    f"DELETE FROM {table} WHERE timestamp < ? AND session_id IN ({marks})",
+                    (cutoff, *sessions),
+                ).rowcount
+        return deleted
+
+    def log_person_op(self, person_id: int, op: str) -> None:
+        """Обезличенная запись операции (Zero-PII: числовой id + op + time)."""
+        conn = self._get_connection()
+        with conn:
+            self._log_person_op(conn, person_id, op)
 
     def save_message(self, session_id: str, role: str, content: str, 
                      speaker: str = None, channel: str = 'unknown'):
