@@ -746,7 +746,11 @@ class PersistentMemory:
                 f"SELECT session_id, timestamp, role, content FROM {table} WHERE timestamp < ?",
                 (cutoff,),
             ).fetchall()
-            for sid, ts, role, content in rows:
+            for row in rows:
+                # Позиционный доступ: строки PG-фасада dict-подобные,
+                # распаковка кортежа даёт КЛЮЧИ, а не значения (замерено
+                # на проде 2026-12-13).
+                sid, ts, role, content = row[0], row[1], row[2], row[3]
                 person_id = session_person.get(str(sid))
                 if person_id is None:
                     continue
