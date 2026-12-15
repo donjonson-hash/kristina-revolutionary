@@ -12,7 +12,7 @@ from deploy import affection_memory as release
 def test_recall_alone_is_not_proof_of_automatic_memory():
     def reply(request):
         if request.url.path == "/healthz":
-            return httpx.Response(200, json={"status": "ok", "version": "1.18.0"})
+            return httpx.Response(200, json={"status": "ok", "version": "1.19.0"})
         if request.url.path == "/v1/profile":
             return httpx.Response(200, json={
                 "tenant": {"tenant_id": "kristina_affection"},
@@ -63,7 +63,7 @@ def test_failed_verification_rolls_back_code_and_packages_but_preserves_new_mess
                 starts.append(((repo / "bot.py").read_text(), (venv / "packages").read_text()))
             return ""
         if args[0] == release.PYTHON:
-            return "1.18.0 0.6.1"
+            return "1.19.0 0.6.1"
         return original(*args, **kwargs)
 
     def fail_after_start(client, path):
@@ -130,3 +130,26 @@ def test_fetch_uses_approved_commit_without_origin_or_fetch_head(tmp_path, monke
     assert release.git("show", release.TARGET + ":version") == "approved"
     release.git("merge", "--ff-only", release.TARGET)
     assert (live / "version").read_text() == "approved"
+
+
+def test_real_cloud_requires_active_scene_clock_and_preserves_empty_scope_quota(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from kristina_brain import AsyncSQLiteStateStore
+    from kristina_brain.control_plane import create_control_plane_app
+
+    monkeypatch.delenv("BRAIN_TENANT_REGISTRY_DB", raising=False)
+    app = create_control_plane_app(store=AsyncSQLiteStateStore(tmp_path / "cloud.db"), api_key="local-test")
+    with TestClient(app) as client:
+        result = client.post("/v1/admin/tenants", headers={"X-API-Key": "local-test"},
+                             json={"tenant_id": "kristina_affection"})
+        client.headers["X-API-Key"] = result.raise_for_status().json()["api_key"]
+        sheet = {"persona_id": "kristina_affection", "timezone": "Europe/Stockholm", "memory_neurons": True}
+        client.put("/v1/characters/__default__", json=sheet).raise_for_status()
+        assert not release.check_cloud(client, started=False)
+        with pytest.raises(RuntimeError, match="scene clocks"):
+            release.check_cloud(client, started=True)
+        client.put("/v1/characters/__default__", json={**sheet, "scene_clock": True}).raise_for_status()
+        before = client.get("/v1/tenant/usage").json()
+        assert release.check_cloud(client, started=True)
+        after = client.get("/v1/tenant/usage").json()
+        assert before["write_ticks_today"] == after["write_ticks_today"]

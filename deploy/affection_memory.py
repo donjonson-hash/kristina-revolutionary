@@ -1,4 +1,4 @@
-"""Roll out the matching Affection client once the Timeweb cloud supports memory."""
+"""Roll out the matching Affection client after verifying the Timeweb cloud supports scene clocks."""
 
 import os
 import sqlite3
@@ -8,7 +8,9 @@ import tempfile
 import time
 import uuid
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 from dotenv import dotenv_values
@@ -16,8 +18,8 @@ from dotenv import dotenv_values
 BOT = Path("/opt/kristina-companion-bot")
 SERVICE = "kristina-companion.service"
 REPOSITORY = "https://github.com/donjonson-hash/kristina-companion-bot.git"
-TARGET = "a2b28cc8d3ed508cdd9c44645e5aa2f859820ed5"
-CORE = "32671938410f74d1d352f75161cb22992c903e6e"
+TARGET = "c97203ac43ef84621b929c4a51f00553f00c14e9"
+CORE = "805bf56c390a80ddbe57822953297486dbd13c40"
 VENV = BOT / "venv"
 PYTHON = VENV / "bin/python"
 
@@ -85,18 +87,29 @@ def partial_checkout(old):
 
 def check_cloud(client, *, started):
     health = client.get("/healthz").raise_for_status().json()
-    require(health.get("status") == "ok" and health.get("version") == "1.18.0", "Wrong cloud version")
+    require(health.get("status") == "ok" and health.get("version") == "1.19.0", "Wrong cloud version")
     profile = client.get("/v1/profile").raise_for_status().json()
     require(profile.get("tenant", {}).get("tenant_id") == "kristina_affection", "Unexpected tenant")
-    if started:
-        require(profile.get("persona_id") == "kristina_affection" and profile.get("memory_neurons") is True,
-                "Affection has not registered the memory-enabled profile")
+    registered = (
+        profile.get("persona_id") == "kristina_affection" and profile.get("memory_neurons") is True
+        and profile.get("scene_clock") is True and profile.get("clock") == "wall"
+        and profile.get("timezone") == "Europe/Stockholm"
+    )
     # Read an unused scope. No message, quota-consuming write or access to a real conversation.
-    path = "/v1/memory/recall/affection-check-" + uuid.uuid4().hex
-    memory = client.post(path, json={}).raise_for_status().json()
+    scope = "affection-check-" + uuid.uuid4().hex
+    if started:
+        require(registered, "Affection has not registered the memory-enabled profile with scene clocks")
+        state = client.get("/v1/state/" + scope).raise_for_status().json()
+        fast = state.get("fast_state", {})
+        require(fast.get("timezone") == state.get("world_context", {}).get("agent_timezone") == profile["timezone"]
+                and fast.get("local_now"), "Unexpected home clock in fresh scope")
+        local = datetime.fromisoformat(fast["local_now"])
+        require(local.tzinfo and local.utcoffset() == local.astimezone(ZoneInfo(profile["timezone"])).utcoffset(),
+                "Cloud clock disagrees with host time zone data")
+    memory = client.post("/v1/memory/recall/" + scope, json={}).raise_for_status().json()
     require(memory.get("revision") == 0 and memory.get("working") == []
             and memory.get("attention", {}).get("mode") == "idle", "Unexpected memory response")
-    return profile.get("memory_neurons") is True
+    return registered
 
 
 def backup_history(history, destination):
@@ -128,7 +141,7 @@ def history_as_service(history, destination=None):
         backup_history(history, destination)
     else:
         with closing(sqlite3.connect(history.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            db.execute("SELECT message_id, user_id, kind FROM memory_refs LIMIT 0")
+            db.execute("SELECT message_id, user_id, kind, due_zone FROM memory_refs LIMIT 0")
 
 
 def verify_running(client, history):
@@ -148,7 +161,9 @@ def verify_running(client, history):
             break
     history_as_service(history)
     run("systemctl", "is-active", "--quiet", "kristina-observatory.service")
-    print("Affection active, cloud 1.18.0, memory_neurons=true, memory_refs ready, private recall OK")
+    print("Affection active, cloud 1.19.0, memory_neurons=true, scene_clock=true, home=Europe/Stockholm, "
+          "memory_refs.due_zone ready, private recall OK")
+    print("IANA Africa/Casablanca current offset", datetime.now(ZoneInfo("Africa/Casablanca")).strftime("%z"))
 
 
 def switch(client, history, old, backup):
@@ -176,7 +191,7 @@ def switch(client, history, old, backup):
             *sorted(backup.glob("*.whl")))
         run(PYTHON, "-I", "-m", "pip", "check")
         require(version_matches(), "Wrong installed versions")
-        print("Companion dependencies verified: Core 1.18.0, SDK 0.6.1")
+        print("Companion dependencies verified: Core 1.19.0, SDK 0.6.1")
         run("systemctl", "start", SERVICE)
         verify_running(client, history)
     except BaseException:
@@ -203,6 +218,8 @@ def main():
     require((config.get("COMPANION_BRAIN_BACKEND") or "").strip().lower() == "cloud", "Expected cloud backend")
     require(config.get("COMPANION_MEMORY_NEURONS", "1").strip().lower() in {"1", "on", "true", "yes"},
             "Memory explicitly disabled in companion configuration")
+    require(config.get("COMPANION_SCENE_CLOCK", "1").strip().lower() in {"1", "on", "true", "yes"},
+            "Scene clock explicitly disabled in companion configuration")
     url = (config.get("BRAINENGINE_URL") or "http://127.0.0.1:8080").strip().rstrip("/")
     require(url in {"http://127.0.0.1:8080", "http://localhost:8080", "https://brain.drydock.co"},
             "Unexpected cloud address")
@@ -223,7 +240,7 @@ def main():
         print("Affection current", old, "target", TARGET)
         if old == TARGET and version_matches():
             git("diff", "--quiet", "HEAD")
-            if not registered:
+            if not registered or run("systemctl", "show", SERVICE, "--property=ActiveState", "--value") != "active":
                 run("systemctl", "restart", SERVICE)
             verify_running(client, history)
             return
@@ -233,7 +250,7 @@ def main():
         core = "kristina-brain-core @ git+https://github.com/donjonson-hash/kristina-brain-core.git@" + CORE
         sdk = "brainengine-sdk==0.6.1"
         require(core in pins and sdk in pins, "Mismatched Affection dependencies")
-        backup = Path(tempfile.mkdtemp(prefix=".affection-1.18-", dir=BOT.parent))
+        backup = Path(tempfile.mkdtemp(prefix=".affection-1.19-", dir=BOT.parent))
         print("Private rollback directory", backup)
         (backup / "revision").write_text(old + "\n")
         print("Preparing pinned Core and SDK wheels")
@@ -247,7 +264,7 @@ def main():
 
 def version_matches():
     return run(PYTHON, "-I", "-c", "from importlib.metadata import version; print(version('kristina-brain-core'), "
-               "version('brainengine-sdk'))") == "1.18.0 0.6.1"
+               "version('brainengine-sdk'))") == "1.19.0 0.6.1"
 
 
 if __name__ == "__main__":
