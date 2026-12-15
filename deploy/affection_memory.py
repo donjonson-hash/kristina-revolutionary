@@ -18,7 +18,7 @@ from dotenv import dotenv_values
 BOT = Path("/opt/kristina-companion-bot")
 SERVICE = "kristina-companion.service"
 REPOSITORY = "https://github.com/donjonson-hash/kristina-companion-bot.git"
-TARGET = "c97203ac43ef84621b929c4a51f00553f00c14e9"
+TARGET = "cfdf8fef3eea2bc9c4b2cd4c978014d9f6682d04"
 CORE = "805bf56c390a80ddbe57822953297486dbd13c40"
 VENV = BOT / "venv"
 PYTHON = VENV / "bin/python"
