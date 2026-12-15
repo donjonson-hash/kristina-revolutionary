@@ -99,11 +99,22 @@ def test_fetch_uses_approved_commit_without_origin_or_fetch_head(tmp_path, monke
     monkeypatch.setattr(release, "REPOSITORY", source.as_uri())
     release.run("git", "init", "-q", "-b", "main")
     release.git("fetch", source.as_uri(), commits[0])
-    release.git("switch", "--detach", commits[0])
+    release.git("switch", "-c", "live", commits[0])
     release.git("remote", "add", "origin", str(tmp_path / "unavailable"))
     marker = live / ".git/FETCH_HEAD"
     marker.write_text("operator metadata")
-    release.fetch_target(commits[0])
+    # A previous deployment by a different user can prevent unpacking the new blob.
+    prefix = release.run("git", "-C", source, "rev-parse", commits[1] + ":version")[:2]
+    loose = live / ".git/objects" / prefix
+    loose.mkdir(exist_ok=True)
+    mode = loose.stat().st_mode
+    loose.chmod(0o555)
+    try:
+        release.fetch_target(commits[0])
+    finally:
+        loose.chmod(mode)
     assert marker.read_text() == "operator metadata"
     assert release.git("show", "HEAD:version") == "live"
     assert release.git("show", release.TARGET + ":version") == "approved"
+    release.git("merge", "--ff-only", release.TARGET)
+    assert (live / "version").read_text() == "approved"

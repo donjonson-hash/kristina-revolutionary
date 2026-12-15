@@ -48,7 +48,8 @@ def git(*args):
 def fetch_target(old):
     # The service account need not have the operator's SSH key or own FETCH_HEAD.
     # Fetch only the approved public commit, without updating remote tracking refs.
-    git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
+    # Preserve the pack. Older operator fetches left some loose-object directories read-only.
+    git("fetch", "--keep", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
         "--no-recurse-submodules", REPOSITORY, TARGET)
     require(git("rev-parse", "--verify", TARGET + "^{commit}") == TARGET, "Unexpected companion revision")
     git("merge-base", "--is-ancestor", old, TARGET)
