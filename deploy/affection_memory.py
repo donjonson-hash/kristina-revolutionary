@@ -15,6 +15,7 @@ from dotenv import dotenv_values
 
 BOT = Path("/opt/kristina-companion-bot")
 SERVICE = "kristina-companion.service"
+REPOSITORY = "https://github.com/donjonson-hash/kristina-companion-bot.git"
 TARGET = "a2b28cc8d3ed508cdd9c44645e5aa2f859820ed5"
 CORE = "32671938410f74d1d352f75161cb22992c903e6e"
 VENV = BOT / "venv"
@@ -27,7 +28,14 @@ def run(*args, timeout=120):
         # Avoid echoing Git remotes, pip indexes or service configuration into Actions.
         if args[-2:] == ("pip", "check"):
             print(result.stdout.strip())
-        raise RuntimeError(f"{Path(args[0]).name} {args[1]} failed ({result.returncode})")
+        command = f"{Path(args[0]).name} {args[1]}"
+        if "git" in args:
+            command = "git " + args[args.index("git") + 1]
+        reason = next((s for s in ("Permission denied", "insufficient permission", "dubious ownership",
+                                  "not a git repository", "cannot lock ref", "Could not resolve host",
+                                  "unable to access", "not our ref", "No space left on device")
+                       if s.lower() in result.stderr.lower()), "exit")
+        raise RuntimeError(f"{command} failed ({reason} {result.returncode})")
     return result.stdout.strip()
 
 
@@ -35,6 +43,15 @@ def git(*args):
     if os.geteuid() == 0 and (BOT / ".git").owner() == "kristina":
         return run("runuser", "-u", "kristina", "--", "git", *args)
     return run("git", *args)
+
+
+def fetch_target(old):
+    # The service account need not have the operator's SSH key or own FETCH_HEAD.
+    # Fetch only the approved public commit, without updating remote tracking refs.
+    git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
+        "--no-recurse-submodules", REPOSITORY, TARGET)
+    require(git("rev-parse", "--verify", TARGET + "^{commit}") == TARGET, "Unexpected companion revision")
+    git("merge-base", "--is-ancestor", old, TARGET)
 
 
 def require(ok, message):
@@ -175,9 +192,7 @@ def main():
                 run("systemctl", "restart", SERVICE)
             verify_running(client, history)
             return
-        git("fetch", "--quiet", "--no-tags", "origin", "main")
-        git("merge-base", "--is-ancestor", old, TARGET)
-        git("merge-base", "--is-ancestor", TARGET, "FETCH_HEAD")
+        fetch_target(old)
         pins = git("show", TARGET + ":requirements.txt").splitlines()
         core = "kristina-brain-core @ git+https://github.com/donjonson-hash/kristina-brain-core.git@" + CORE
         sdk = "brainengine-sdk==0.6.1"

@@ -78,3 +78,32 @@ def test_failed_verification_rolls_back_code_and_packages_but_preserves_new_mess
     for path, expected in ((history, [(1,)]), (backup / "history.db", [])):
         with closing(sqlite3.connect(path)) as db:
             assert db.execute("SELECT * FROM messages").fetchall() == expected
+
+
+def test_fetch_uses_approved_commit_without_origin_or_fetch_head(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    monkeypatch.setattr(release, "BOT", source)
+    release.run("git", "init", "-q", "-b", "main")
+    commits = []
+    for text in ("live", "approved", "later"):
+        (source / "version").write_text(text)
+        release.git("add", "version")
+        release.git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", text)
+        commits.append(release.git("rev-parse", "HEAD"))
+
+    live = tmp_path / "live"
+    live.mkdir()
+    monkeypatch.setattr(release, "BOT", live)
+    monkeypatch.setattr(release, "TARGET", commits[1])
+    monkeypatch.setattr(release, "REPOSITORY", source.as_uri())
+    release.run("git", "init", "-q", "-b", "main")
+    release.git("fetch", source.as_uri(), commits[0])
+    release.git("switch", "--detach", commits[0])
+    release.git("remote", "add", "origin", str(tmp_path / "unavailable"))
+    marker = live / ".git/FETCH_HEAD"
+    marker.write_text("operator metadata")
+    release.fetch_target(commits[0])
+    assert marker.read_text() == "operator metadata"
+    assert release.git("show", "HEAD:version") == "live"
+    assert release.git("show", release.TARGET + ":version") == "approved"
