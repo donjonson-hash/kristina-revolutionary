@@ -38,6 +38,9 @@ def test_failed_verification_rolls_back_code_and_packages_but_preserves_new_mess
     for value in ("prior", "new"):
         (repo / "bot.py").write_text(value)
         git("add", "bot.py")
+        if value == "new":
+            (repo / "memory.py").write_text("memory")
+            git("add", "memory.py")
         git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", value)
         commits.append(git("rev-parse", "HEAD"))
     git("switch", "-c", "live", commits[0])
@@ -71,10 +74,19 @@ def test_failed_verification_rolls_back_code_and_packages_but_preserves_new_mess
 
     monkeypatch.setattr(release, "run", command)
     monkeypatch.setattr(release, "verify_running", fail_after_start)
+    # A failed Git checkout can leave a mixed worktree and HEAD at the original SHA.
+    (repo / "bot.py").write_text("local edit")
+    (repo / "memory.py").write_text("memory")
+    with pytest.raises(RuntimeError, match="Local changes"):
+        release.switch(None, history, commits[0], backup)
+    assert (repo / "bot.py").read_text() == "local edit" and not starts
+    (repo / "bot.py").write_text("new")
     with pytest.raises(RuntimeError, match="profile unavailable"):
         release.switch(None, history, commits[0], backup)
     assert starts == [("new", "new"), ("prior", "prior")]
     assert git("rev-parse", "HEAD") == commits[0]
+    assert not (repo / "memory.py").exists()
+    assert (backup / "partial" / "memory.py").read_text() == "memory"
     for path, expected in ((history, [(1,)]), (backup / "history.db", [])):
         with closing(sqlite3.connect(path)) as db:
             assert db.execute("SELECT * FROM messages").fetchall() == expected

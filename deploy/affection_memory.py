@@ -30,7 +30,7 @@ def run(*args, timeout=120):
             print(result.stdout.strip())
         command = f"{Path(args[0]).name} {args[1]}"
         if "git" in args:
-            command = "git " + args[args.index("git") + 1]
+            command = "git " + next(s for s in args[args.index("git") + 1:] if s != "-c" and "=" not in s)
         reason = next((s for s in ("Permission denied", "insufficient permission", "dubious ownership",
                                   "not a git repository", "cannot lock ref", "Could not resolve host",
                                   "unable to access", "not our ref", "No space left on device")
@@ -41,6 +41,11 @@ def run(*args, timeout=120):
 
 def git(*args):
     if os.geteuid() == 0 and (BOT / ".git").owner() == "kristina":
+        if args[0] in {"restore", "merge", "reset"}:
+            # Only the installer can replace files under the operator-owned directories.
+            # Scope trust to this checkout and invocation. Do not run service-owned hooks.
+            return run("git", "-c", f"safe.directory={BOT}", "-c", "core.hooksPath=/dev/null",
+                       "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", *args)
         return run("runuser", "-u", "kristina", "--", "git", *args)
     return run("git", *args)
 
@@ -58,6 +63,24 @@ def fetch_target(old):
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
+
+
+def partial_checkout(old):
+    """Recognize only files left by a failed fast-forward, never unrelated edits."""
+    git("diff", "--quiet", "--cached", old)
+    modified = set(git("diff", "--name-only", old).splitlines())
+    additions = set(git("diff", "--name-only", "--diff-filter=A", old, TARGET).splitlines())
+    incoming = {name for name in additions if (BOT / name).exists()}
+    if modified or incoming:
+        require(modified <= set(git("diff", "--name-only", "--diff-filter=M", old, TARGET).splitlines()),
+                "Unexpected changes outside the release")
+        for name in modified | incoming:
+            path = BOT / name
+            require(path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(BOT),
+                    "Unexpected file in release")
+            require(git("hash-object", "--no-filters", "--", name) == git("rev-parse", TARGET + ":" + name),
+                    "Local changes do not match the release")
+    return modified, incoming
 
 
 def check_cloud(client, *, started):
@@ -131,17 +154,29 @@ def verify_running(client, history):
 def switch(client, history, old, backup):
     # Network work is complete. Keep the original environment intact for rollback.
     require(git("rev-parse", "HEAD") == old, "Companion changed while preparing")
-    git("diff", "--quiet", "HEAD")
+    modified, incoming = partial_checkout(old)
+    print(f"Verified checkout, matching partial files: {len(modified) + len(incoming)}")
     try:
         run("systemctl", "stop", SERVICE)
         history_as_service(history, backup / "history.db")
+        if modified:
+            git("restore", "--source", old, "--worktree", "--", *sorted(modified))
+        for name in incoming:
+            saved = backup / "partial" / name
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            (BOT / name).rename(saved)
+        git("diff", "--quiet", "HEAD")
         git("merge", "--ff-only", TARGET)
+        require(git("rev-parse", "HEAD") == TARGET, "Unexpected deployed revision")
+        git("diff", "--quiet", "HEAD")
+        print("Companion code verified", TARGET)
         VENV.rename(backup / "previous")
         (backup / "next").rename(VENV)
         run(PYTHON, "-I", "-m", "pip", "install", "--no-deps", "--no-index", "--force-reinstall",
             *sorted(backup.glob("*.whl")))
         run(PYTHON, "-I", "-m", "pip", "check")
         require(version_matches(), "Wrong installed versions")
+        print("Companion dependencies verified: Core 1.18.0, SDK 0.6.1")
         run("systemctl", "start", SERVICE)
         verify_running(client, history)
     except BaseException:
@@ -162,7 +197,6 @@ def switch(client, history, old, backup):
 
 
 def main():
-    run("systemctl", "is-active", "--quiet", SERVICE)
     require(run("systemctl", "show", SERVICE, "--property=WorkingDirectory", "--value") == str(BOT),
             "Unexpected companion working directory")
     config = dotenv_values(BOT / ".env")
@@ -187,13 +221,14 @@ def main():
                 time.sleep(2)
         old = git("rev-parse", "HEAD")
         print("Affection current", old, "target", TARGET)
-        git("diff", "--quiet", "HEAD")
         if old == TARGET and version_matches():
+            git("diff", "--quiet", "HEAD")
             if not registered:
                 run("systemctl", "restart", SERVICE)
             verify_running(client, history)
             return
         fetch_target(old)
+        partial_checkout(old)
         pins = git("show", TARGET + ":requirements.txt").splitlines()
         core = "kristina-brain-core @ git+https://github.com/donjonson-hash/kristina-brain-core.git@" + CORE
         sdk = "brainengine-sdk==0.6.1"
