@@ -17,7 +17,7 @@ echo "=== Kristina AI deploy (hardened) ==="
 # --- 1. Системные пакеты ---
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y --no-install-recommends python3 python3-venv python3-pip git
+apt-get install -y --no-install-recommends python3 python3-venv python3-pip git tzdata
 
 # --- 2. Выделенный системный пользователь без root-привилегий (AUD-03) ---
 if ! getent group "$APP_GROUP" >/dev/null; then
@@ -167,7 +167,7 @@ else
     echo "!!!   nano $APP_DIR/.observatory.env && systemctl start kristina-observatory"
 fi
 
-# Выпуск Affection #25 только при добавлении или изменении шага выпуска.
+# Выпуск Affection только при добавлении или изменении шага выпуска.
 # Обычные деплои этого репозитория не должны перезапускать companion.
 if [[ -d /opt/kristina-companion-bot ]] && git rev-parse --verify -q HEAD^1 >/dev/null &&
    ! git diff --quiet HEAD^1 HEAD -- deploy/affection_memory.py; then
