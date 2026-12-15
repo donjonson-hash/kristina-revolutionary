@@ -1,0 +1,212 @@
+"""Roll out the matching Affection client once the Timeweb cloud supports memory."""
+
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from contextlib import closing
+from pathlib import Path
+
+import httpx
+from dotenv import dotenv_values
+
+BOT = Path("/opt/kristina-companion-bot")
+SERVICE = "kristina-companion.service"
+TARGET = "a2b28cc8d3ed508cdd9c44645e5aa2f859820ed5"
+CORE = "32671938410f74d1d352f75161cb22992c903e6e"
+VENV = BOT / "venv"
+PYTHON = VENV / "bin/python"
+
+
+def run(*args, timeout=120):
+    result = subprocess.run(args, cwd=BOT, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        # Avoid echoing Git remotes, pip indexes or service configuration into Actions.
+        if args[-2:] == ("pip", "check"):
+            print(result.stdout.strip())
+        raise RuntimeError(f"{Path(args[0]).name} {args[1]} failed ({result.returncode})")
+    return result.stdout.strip()
+
+
+def git(*args):
+    if os.geteuid() == 0 and (BOT / ".git").owner() == "kristina":
+        return run("runuser", "-u", "kristina", "--", "git", *args)
+    return run("git", *args)
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def check_cloud(client, *, started):
+    health = client.get("/healthz").raise_for_status().json()
+    require(health.get("status") == "ok" and health.get("version") == "1.18.0", "Wrong cloud version")
+    profile = client.get("/v1/profile").raise_for_status().json()
+    require(profile.get("tenant", {}).get("tenant_id") == "kristina_affection", "Unexpected tenant")
+    if started:
+        require(profile.get("persona_id") == "kristina_affection" and profile.get("memory_neurons") is True,
+                "Affection has not registered the memory-enabled profile")
+    # Read an unused scope. No message, quota-consuming write or access to a real conversation.
+    path = "/v1/memory/recall/affection-check-" + uuid.uuid4().hex
+    memory = client.post(path, json={}).raise_for_status().json()
+    require(memory.get("revision") == 0 and memory.get("working") == []
+            and memory.get("attention", {}).get("mode") == "idle", "Unexpected memory response")
+    return profile.get("memory_neurons") is True
+
+
+def backup_history(history, destination):
+    deadline = time.monotonic() + 30
+
+    def progress(*_):
+        if time.monotonic() > deadline:
+            raise TimeoutError("History snapshot timed out")
+
+    with closing(sqlite3.connect(history.resolve().as_uri() + "?mode=ro", uri=True)) as src:
+        with closing(sqlite3.connect(destination)) as dst:
+            src.backup(dst, pages=128, progress=progress)
+            require(dst.execute("PRAGMA quick_check").fetchone() == ("ok",), "Invalid history backup")
+            dst.execute("PRAGMA journal_mode=DELETE")
+
+
+def history_as_service(history, destination=None):
+    # Even mode=ro can create SQLite WAL sidecars. They must belong to the bot.
+    if os.geteuid() == 0:
+        action = "--snapshot" if destination else "--check-history"
+        result = run("runuser", "-u", "kristina", "--", sys.executable, "-I", __file__, action, history)
+        if destination:
+            snapshot = Path(result)
+            require(snapshot.parent == history.parent and snapshot.name.startswith(".pre-affection-")
+                    and not snapshot.is_symlink(), "Unexpected history snapshot path")
+            snapshot.rename(destination)
+        return
+    if destination:
+        backup_history(history, destination)
+    else:
+        with closing(sqlite3.connect(history.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("SELECT message_id, user_id, kind FROM memory_refs LIMIT 0")
+
+
+def verify_running(client, history):
+    pid = run("systemctl", "show", SERVICE, "--property=MainPID", "--value")
+    require(int(pid) > 0, "Companion has no process")
+    for attempt in range(15):
+        time.sleep(2)
+        run("systemctl", "is-active", "--quiet", SERVICE)
+        require(run("systemctl", "show", SERVICE, "--property=MainPID", "--value") == pid, "Companion restarted")
+        try:
+            check_cloud(client, started=True)
+        except (RuntimeError, httpx.HTTPError):
+            if attempt == 14:
+                raise
+            continue
+        if attempt >= 2:
+            break
+    history_as_service(history)
+    run("systemctl", "is-active", "--quiet", "kristina-observatory.service")
+    print("Affection active, cloud 1.18.0, memory_neurons=true, memory_refs ready, private recall OK")
+
+
+def switch(client, history, old, backup):
+    # Network work is complete. Keep the original environment intact for rollback.
+    require(git("rev-parse", "HEAD") == old, "Companion changed while preparing")
+    git("diff", "--quiet", "HEAD")
+    try:
+        run("systemctl", "stop", SERVICE)
+        history_as_service(history, backup / "history.db")
+        git("merge", "--ff-only", TARGET)
+        VENV.rename(backup / "previous")
+        (backup / "next").rename(VENV)
+        run(PYTHON, "-I", "-m", "pip", "install", "--no-deps", "--no-index", "--force-reinstall",
+            *sorted(backup.glob("*.whl")))
+        run(PYTHON, "-I", "-m", "pip", "check")
+        require(version_matches(), "Wrong installed versions")
+        run("systemctl", "start", SERVICE)
+        verify_running(client, history)
+    except BaseException:
+        print("Affection verification failed, restoring", old)
+        try:
+            if (backup / "previous").exists():
+                run("systemctl", "stop", SERVICE)
+                if VENV.exists():
+                    VENV.rename(backup / "failed")
+                (backup / "previous").rename(VENV)
+            if git("rev-parse", "HEAD") == TARGET and old != TARGET:
+                git("reset", "--keep", old)
+        finally:
+            # The table is additive. Never overwrite messages received after the snapshot.
+            run("systemctl", "start", SERVICE)
+            run("systemctl", "is-active", "--quiet", SERVICE)
+        raise
+
+
+def main():
+    run("systemctl", "is-active", "--quiet", SERVICE)
+    require(run("systemctl", "show", SERVICE, "--property=WorkingDirectory", "--value") == str(BOT),
+            "Unexpected companion working directory")
+    config = dotenv_values(BOT / ".env")
+    require((config.get("COMPANION_BRAIN_BACKEND") or "").strip().lower() == "cloud", "Expected cloud backend")
+    require(config.get("COMPANION_MEMORY_NEURONS", "1").strip().lower() in {"1", "on", "true", "yes"},
+            "Memory explicitly disabled in companion configuration")
+    url = (config.get("BRAINENGINE_URL") or "http://127.0.0.1:8080").strip().rstrip("/")
+    require(url in {"http://127.0.0.1:8080", "http://localhost:8080", "https://brain.drydock.co"},
+            "Unexpected cloud address")
+    history = BOT / (config.get("COMPANION_HISTORY_DB") or "data/companion_history.db")
+    require(history.is_file() and VENV.is_dir() and not VENV.is_symlink(), "Missing history or standard venv")
+    key = (config.get("BRAINENGINE_API_KEY") or "").strip()
+    require(key, "Missing tenant key")
+    with httpx.Client(base_url=url, headers={"X-API-Key": key}, trust_env=False, timeout=5) as client:
+        for attempt in range(10):
+            try:
+                registered = check_cloud(client, started=False)
+                break
+            except httpx.HTTPError:
+                if attempt == 9:
+                    raise
+                time.sleep(2)
+        old = git("rev-parse", "HEAD")
+        print("Affection current", old, "target", TARGET)
+        git("diff", "--quiet", "HEAD")
+        if old == TARGET and version_matches():
+            if not registered:
+                run("systemctl", "restart", SERVICE)
+            verify_running(client, history)
+            return
+        git("fetch", "--quiet", "--no-tags", "origin", "main")
+        git("merge-base", "--is-ancestor", old, TARGET)
+        git("merge-base", "--is-ancestor", TARGET, "FETCH_HEAD")
+        pins = git("show", TARGET + ":requirements.txt").splitlines()
+        core = "kristina-brain-core @ git+https://github.com/donjonson-hash/kristina-brain-core.git@" + CORE
+        sdk = "brainengine-sdk==0.6.1"
+        require(core in pins and sdk in pins, "Mismatched Affection dependencies")
+        backup = Path(tempfile.mkdtemp(prefix=".affection-1.18-", dir=BOT.parent))
+        print("Private rollback directory", backup)
+        (backup / "revision").write_text(old + "\n")
+        print("Preparing pinned Core and SDK wheels")
+        run(PYTHON, "-I", "-m", "pip", "wheel", "--disable-pip-version-check", "--no-deps",
+            "--wheel-dir", backup, core, sdk, timeout=300)
+        run("cp", "-a", VENV, backup / "next")
+        print("Switching companion and verifying the cloud profile")
+        switch(client, history, old, backup)
+        print("Affection deployed", git("rev-parse", "HEAD"))
+
+
+def version_matches():
+    return run(PYTHON, "-I", "-c", "from importlib.metadata import version; print(version('kristina-brain-core'), "
+               "version('brainengine-sdk'))") == "1.18.0 0.6.1"
+
+
+if __name__ == "__main__":
+    os.environ["GIT_TERMINAL_PROMPT"] = "0"
+    if sys.argv[1:] and sys.argv[1] == "--snapshot":
+        history = Path(sys.argv[2])
+        with tempfile.NamedTemporaryFile(dir=history.parent, prefix=".pre-affection-", delete=False) as tmp:
+            backup_history(history, Path(tmp.name))
+        print(tmp.name)
+    elif sys.argv[1:] and sys.argv[1] == "--check-history":
+        history_as_service(Path(sys.argv[2]))
+    else:
+        main()

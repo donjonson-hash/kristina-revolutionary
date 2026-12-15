@@ -1,0 +1,80 @@
+"""Deployment checks use a disposable checkout, SQLite and no external services."""
+
+import sqlite3
+from contextlib import closing
+
+import httpx
+import pytest
+
+from deploy import affection_memory as release
+
+
+def test_recall_alone_is_not_proof_of_automatic_memory():
+    def reply(request):
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok", "version": "1.18.0"})
+        if request.url.path == "/v1/profile":
+            return httpx.Response(200, json={
+                "tenant": {"tenant_id": "kristina_affection"},
+                "persona_id": "kristina_affection", "memory_neurons": False,
+            })
+        assert request.method == "POST" and request.url.path.startswith("/v1/memory/recall/affection-check-")
+        return httpx.Response(200, json={"working": [], "revision": 0, "attention": {"mode": "idle"}})
+
+    with httpx.Client(base_url="http://cloud", transport=httpx.MockTransport(reply)) as client:
+        release.check_cloud(client, started=False)
+        with pytest.raises(RuntimeError, match="memory-enabled profile"):
+            release.check_cloud(client, started=True)
+
+
+def test_failed_verification_rolls_back_code_and_packages_but_preserves_new_messages(tmp_path, monkeypatch):
+    repo = tmp_path / "bot"
+    repo.mkdir()
+    monkeypatch.setattr(release, "BOT", repo)
+    git = release.git
+    # Use the real Git transition, including rollback to the starting revision.
+    release.run("git", "init", "-q", "-b", "main")
+    commits = []
+    for value in ("prior", "new"):
+        (repo / "bot.py").write_text(value)
+        git("add", "bot.py")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", value)
+        commits.append(git("rev-parse", "HEAD"))
+    git("switch", "-c", "live", commits[0])
+    monkeypatch.setattr(release, "TARGET", commits[1])
+    backup = tmp_path / "backup"
+    venv = repo / "venv"
+    for path, value in ((venv, "prior"), (backup / "next", "new")):
+        path.mkdir(parents=True)
+        (path / "packages").write_text(value)
+    monkeypatch.setattr(release, "VENV", venv)
+    history = repo / "history.db"
+    with closing(sqlite3.connect(history)) as db:
+        db.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY)")
+    starts = []
+    original = release.run
+
+    def command(*args, **kwargs):
+        if args[0] == "systemctl":
+            if args[1] == "start":
+                starts.append(((repo / "bot.py").read_text(), (venv / "packages").read_text()))
+            return ""
+        if args[0] == release.PYTHON:
+            return "1.18.0 0.6.1"
+        return original(*args, **kwargs)
+
+    def fail_after_start(client, path):
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("INSERT INTO messages VALUES (1)")
+            db.commit()
+        raise RuntimeError("profile unavailable")
+
+    monkeypatch.setattr(release, "run", command)
+    monkeypatch.setattr(release, "verify_running", fail_after_start)
+    with pytest.raises(RuntimeError, match="profile unavailable"):
+        release.switch(None, history, commits[0], backup)
+    assert starts == [("new", "new"), ("prior", "prior")]
+    assert git("rev-parse", "HEAD") == commits[0]
+    for path, expected in ((history, [(1,)]), (backup / "history.db", [])):
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT * FROM messages").fetchall() == expected
