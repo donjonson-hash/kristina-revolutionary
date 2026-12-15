@@ -167,6 +167,15 @@ else
     echo "!!!   nano $APP_DIR/.observatory.env && systemctl start kristina-observatory"
 fi
 
+# Выпуск Affection #25 только при добавлении или изменении шага выпуска.
+# Обычные деплои этого репозитория не должны перезапускать companion.
+if [[ -d /opt/kristina-companion-bot ]] && git rev-parse --verify -q HEAD^1 >/dev/null &&
+   ! git diff --quiet HEAD^1 HEAD -- deploy/affection_memory.py; then
+    venv/bin/python -I -u deploy/affection_memory.py
+else
+    echo "Affection release step skipped (no companion installation or no release change)"
+fi
+
 echo ""
 echo "=== Готово ==="
 echo "Статус:  systemctl status kristina-bot kristina-observatory"
