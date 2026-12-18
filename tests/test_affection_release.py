@@ -1,5 +1,6 @@
 """Deployment checks use a disposable checkout, SQLite and no external services."""
 
+import json
 import sqlite3
 from contextlib import closing
 
@@ -12,19 +13,36 @@ from deploy import affection_memory as release
 def test_recall_alone_is_not_proof_of_automatic_memory():
     def reply(request):
         if request.url.path == "/healthz":
-            return httpx.Response(200, json={"status": "ok", "version": "1.19.0"})
+            return httpx.Response(200, json={"status": "ok", "version": "1.21.0"})
         if request.url.path == "/v1/profile":
             return httpx.Response(200, json={
                 "tenant": {"tenant_id": "kristina_affection"},
                 "persona_id": "kristina_affection", "memory_neurons": False,
             })
-        assert request.method == "POST" and request.url.path.startswith("/v1/memory/recall/affection-check-")
+        assert request.method == "POST"
+        if request.url.path.startswith("/v1/memory/lookup/affection-check-"):
+            assert json.loads(request.content) == {"source_id": "release-check"}
+            return httpx.Response(200, json={"source": None, "interpretations": [], "intentions": []})
+        assert request.url.path.startswith("/v1/memory/recall/affection-check-")
         return httpx.Response(200, json={"working": [], "revision": 0, "attention": {"mode": "idle"}})
 
     with httpx.Client(base_url="http://cloud", transport=httpx.MockTransport(reply)) as client:
         release.check_cloud(client, started=False)
         with pytest.raises(RuntimeError, match="memory-enabled profile"):
             release.check_cloud(client, started=True)
+
+
+def test_explicitly_disabled_routing_stops_release_before_connecting(monkeypatch):
+    def working_directory(*args):
+        assert args[:2] == ("systemctl", "show")
+        return str(release.BOT)
+
+    monkeypatch.setattr(release, "run", working_directory)
+    monkeypatch.setattr(release, "dotenv_values", lambda _: {
+        "COMPANION_BRAIN_BACKEND": "cloud", "COMPANION_MEMORY_ROUTING": "0",
+    })
+    with pytest.raises(RuntimeError, match="COMPANION_MEMORY_ROUTING"):
+        release.main()
 
 
 def test_failed_verification_rolls_back_code_and_packages_but_preserves_new_messages(tmp_path, monkeypatch):
@@ -63,7 +81,7 @@ def test_failed_verification_rolls_back_code_and_packages_but_preserves_new_mess
                 starts.append(((repo / "bot.py").read_text(), (venv / "packages").read_text()))
             return ""
         if args[0] == release.PYTHON:
-            return "1.19.0 0.6.1"
+            return "1.21.0 0.6.1"
         return original(*args, **kwargs)
 
     def fail_after_start(client, path):
@@ -148,7 +166,13 @@ def test_real_cloud_requires_active_scene_clock_and_preserves_empty_scope_quota(
         assert not release.check_cloud(client, started=False)
         with pytest.raises(RuntimeError, match="scene clocks"):
             release.check_cloud(client, started=True)
-        client.put("/v1/characters/__default__", json={**sheet, "scene_clock": True}).raise_for_status()
+        sheet["scene_clock"] = True
+        client.put("/v1/characters/__default__", json=sheet).raise_for_status()
+        assert not release.check_cloud(client, started=False)
+        with pytest.raises(RuntimeError, match="memory_routing"):
+            release.check_cloud(client, started=True)
+        sheet["memory_routing"] = True
+        client.put("/v1/characters/__default__", json=sheet).raise_for_status()
         before = client.get("/v1/tenant/usage").json()
         assert release.check_cloud(client, started=True)
         after = client.get("/v1/tenant/usage").json()
