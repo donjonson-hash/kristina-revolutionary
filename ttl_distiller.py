@@ -15,6 +15,7 @@
 
 Модуль не зависит от Telegram. LLM — провайдер-агностичная корутина
 ``complete_fn(system, user) -> str`` (образец judge_advisory.run_judge).
+При сбое она обязана бросить исключение: любой текст станет выжимкой.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 # Жёсткий лимит выжимки (I2).
 DIGEST_MAX_CHARS = 2000
 # Ограничение одного запроса дистилляции: вмещается в контекст LLM.
+# Более длинная история сжимается несколькими запросами.
 MAX_DISTILL_ENTRIES = 200
 ENTRY_MAX_CHARS = 600
 
@@ -83,13 +85,17 @@ async def run_ttl_distillation(
             continue
         report["persons"] += 1
         try:
-            raw = await asyncio.wait_for(
-                complete_fn(DISTILL_SYSTEM, build_user_payload(batch.get("old_digest", ""), entries)),
-                timeout=timeout_s,
-            )
-            digest = clamp_digest(raw)
-            if not digest:
-                raise ValueError("empty digest")
+            digest = batch.get("old_digest", "")
+            # Стирается всё сырьё, поэтому и в выжимку проходит всё — частями.
+            for start in range(0, len(entries), MAX_DISTILL_ENTRIES):
+                part = entries[start:start + MAX_DISTILL_ENTRIES]
+                raw = await asyncio.wait_for(
+                    complete_fn(DISTILL_SYSTEM, build_user_payload(digest, part)),
+                    timeout=timeout_s,
+                )
+                digest = clamp_digest(raw)
+                if not digest:
+                    raise ValueError("empty digest")
             # I1: durable-запись выжимки строго ДО стирания сырья.
             memory.update_person_digest(person_id, digest)
             erased = memory.erase_expired_raw(person_id, batch["sessions"], batch["cutoff"])

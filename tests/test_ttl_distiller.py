@@ -6,16 +6,20 @@ I2 (лимит и без цитат), I3 (идентичность цела), I4
 
 Запуск из корня репозитория: python -m pytest tests/test_ttl_distiller.py
 """
+import asyncio
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
+from ai_client import AIClient, AIClientHTTPError
 from brain_adapter import _scope_hash, _wipe_scope_sync
 from conversation_context import conversation_session_id
 from persistent_memory import PersistentMemory
 from ttl_distiller import (
     DIGEST_MAX_CHARS,
     DISTILL_SYSTEM,
+    MAX_DISTILL_ENTRIES,
     build_user_payload,
     clamp_digest,
     run_ttl_distillation,
@@ -123,6 +127,62 @@ async def test_llm_failure_keeps_raw_logs(memory):
     report = await run_ttl_distillation(memory, FakeLLM(RuntimeError("llm down")).complete, days=30)
     assert report["failed"] == 1 and report["erased"] == 0
     assert count_rows(memory, "messages") == 1
+    assert memory.person_digest(sid) == ""
+
+
+async def test_provider_error_at_startup_keeps_raw_logs_and_old_digest(memory, monkeypatch):
+    """2026-12-23: a 402 became the phrase "что-то с интернетом", saved as the digest."""
+    import bot
+
+    sid = session_for()
+    seed(memory, sid, "старая реплика", OLD_TS)
+    memory.update_person_digest(memory.resolve_person_id(sid), DIGEST)
+
+    async def insufficient_balance(self, messages, **kwargs):
+        raise AIClientHTTPError(402, "Insufficient Balance")
+
+    monkeypatch.setattr(AIClient, "chat_strict", insufficient_balance)
+    monkeypatch.setattr(bot, "ai", AIClient(), raising=False)
+    monkeypatch.setattr(bot, "router", SimpleNamespace(memory=memory), raising=False)
+    monkeypatch.setenv("KRISTINA_TTL_DISTILL", "1")
+    monkeypatch.setenv("KRISTINA_MEMORY_TTL_DAYS", "30")
+    before = asyncio.all_tasks()
+    await bot._post_init(None)
+    await asyncio.gather(*(asyncio.all_tasks() - before))
+
+    assert memory.person_digest(sid) == DIGEST
+    assert count_rows(memory, "messages") == 1
+
+
+async def test_everything_erased_was_distilled_first(memory):
+    sid = session_for()
+    total = MAX_DISTILL_ENTRIES * 2 + 1
+    for i in range(total):
+        seed(memory, sid, f"реплика-{i:04d}", f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00")
+    llm = FakeLLM()
+    report = await run_ttl_distillation(memory, llm.complete, days=30)
+    assert report == {"persons": 1, "distilled": 1, "erased": total, "failed": 0}
+    sent = "".join(user for _, user in llm.calls)
+    assert all(sent.count(f"реплика-{i:04d}") == 1 for i in range(total))
+    # Каждая следующая часть дополняет выжимку предыдущей.
+    assert len(llm.calls) == 3 and all(DIGEST in user for _, user in llm.calls[1:])
+
+
+async def test_failure_in_a_later_part_keeps_everything(memory):
+    sid = session_for()
+    for i in range(MAX_DISTILL_ENTRIES + 1):
+        seed(memory, sid, f"реплика {i}", OLD_TS)
+    calls = []
+
+    async def complete(system, user):
+        calls.append(user)
+        if len(calls) == 2:
+            raise RuntimeError("llm down")
+        return DIGEST
+
+    report = await run_ttl_distillation(memory, complete, days=30)
+    assert len(calls) == 2 and report["failed"] == 1 and report["erased"] == 0
+    assert count_rows(memory, "messages") == MAX_DISTILL_ENTRIES + 1
     assert memory.person_digest(sid) == ""
 
 
