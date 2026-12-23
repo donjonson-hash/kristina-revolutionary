@@ -1083,7 +1083,8 @@ async def _post_init(application) -> None:
         return
 
     async def _complete(system: str, user: str) -> str:
-        return await ai.chat(
+        # chat() answers a failure with a friendly phrase, which would replace the memory.
+        return await ai.chat_strict(
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             temperature=0.2,
             max_tokens=800,
