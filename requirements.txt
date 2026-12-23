@@ -26,4 +26,4 @@ jsonschema[format-nongpl]==4.26.0
 
 # TTS: голос Кристины v1 (Ava Multilingual) — провайдер edge
 edge-tts>=6.1.0
-kristina-brain-core[postgres] @ git+https://github.com/donjonson-hash/kristina-brain-core.git@891b1bfc09b23b7b6fa1ed95232179c14f05086b
+kristina-brain-core[postgres] @ git+https://github.com/donjonson-hash/kristina-brain-core.git@5bd32f57a45b04ce939c4a3648bd6bf9ac43317a

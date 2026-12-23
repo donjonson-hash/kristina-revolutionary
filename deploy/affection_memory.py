@@ -18,8 +18,8 @@ from dotenv import dotenv_values
 BOT = Path("/opt/kristina-companion-bot")
 SERVICE = "kristina-companion.service"
 REPOSITORY = "https://github.com/donjonson-hash/kristina-companion-bot.git"
-TARGET = "bf8280292f4f846ed73420d1fcf74de765a05e73"
-CORE = "891b1bfc09b23b7b6fa1ed95232179c14f05086b"
+TARGET = "cf6495a679cf72966cd9e1070862ca4a98efda99"
+CORE = "5bd32f57a45b04ce939c4a3648bd6bf9ac43317a"
 VENV = BOT / "venv"
 PYTHON = VENV / "bin/python"
 
@@ -87,7 +87,7 @@ def partial_checkout(old):
 
 def check_cloud(client, *, started):
     health = client.get("/healthz").raise_for_status().json()
-    require(health.get("status") == "ok" and health.get("version") == "1.21.0", "Wrong cloud version")
+    require(health.get("status") == "ok" and health.get("version") == "1.22.0", "Wrong cloud version")
     profile = client.get("/v1/profile").raise_for_status().json()
     require(profile.get("tenant", {}).get("tenant_id") == "kristina_affection", "Unexpected tenant")
     registered = (
@@ -164,7 +164,7 @@ def verify_running(client, history):
             break
     history_as_service(history)
     run("systemctl", "is-active", "--quiet", "kristina-observatory.service")
-    print("Affection active, cloud 1.21.0, memory_neurons=true, memory_routing=true, scene_clock=true, home=Europe/Stockholm, "
+    print("Affection active, cloud 1.22.0, memory_neurons=true, memory_routing=true, scene_clock=true, home=Europe/Stockholm, "
           "memory_refs.due_zone ready, private recall and lookup OK")
     print("IANA Africa/Casablanca current offset", datetime.now(ZoneInfo("Africa/Casablanca")).strftime("%z"))
 
@@ -194,7 +194,7 @@ def switch(client, history, old, backup):
             *sorted(backup.glob("*.whl")))
         run(PYTHON, "-I", "-m", "pip", "check")
         require(version_matches(), "Wrong installed versions")
-        print("Companion dependencies verified: Core 1.21.0, SDK 0.6.1")
+        print("Companion dependencies verified: Core 1.22.0, SDK 0.6.1")
         run("systemctl", "start", SERVICE)
         verify_running(client, history)
     except BaseException:
@@ -255,7 +255,7 @@ def main():
         core = "kristina-brain-core @ git+https://github.com/donjonson-hash/kristina-brain-core.git@" + CORE
         sdk = "brainengine-sdk==0.6.1"
         require(core in pins and sdk in pins, "Mismatched Affection dependencies")
-        backup = Path(tempfile.mkdtemp(prefix=".affection-1.21-", dir=BOT.parent))
+        backup = Path(tempfile.mkdtemp(prefix=".affection-1.22-", dir=BOT.parent))
         print("Private rollback directory", backup)
         (backup / "revision").write_text(old + "\n")
         print("Preparing pinned Core and SDK wheels")
@@ -269,7 +269,7 @@ def main():
 
 def version_matches():
     return run(PYTHON, "-I", "-c", "from importlib.metadata import version; print(version('kristina-brain-core'), "
-               "version('brainengine-sdk'))") == "1.21.0 0.6.1"
+               "version('brainengine-sdk'))") == "1.22.0 0.6.1"
 
 
 if __name__ == "__main__":
