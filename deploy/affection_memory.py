@@ -18,8 +18,8 @@ from dotenv import dotenv_values
 BOT = Path("/opt/kristina-companion-bot")
 SERVICE = "kristina-companion.service"
 REPOSITORY = "https://github.com/donjonson-hash/kristina-companion-bot.git"
-TARGET = "cf6495a679cf72966cd9e1070862ca4a98efda99"
-CORE = "5bd32f57a45b04ce939c4a3648bd6bf9ac43317a"
+TARGET = "69605198b0d37ee655e76be53e9e7bd28d994488"
+CORE = "4b4793809b981dde57f280c81afb752887e45db1"
 VENV = BOT / "venv"
 PYTHON = VENV / "bin/python"
 
@@ -87,7 +87,7 @@ def partial_checkout(old):
 
 def check_cloud(client, *, started):
     health = client.get("/healthz").raise_for_status().json()
-    require(health.get("status") == "ok" and health.get("version") == "1.22.0", "Wrong cloud version")
+    require(health.get("status") == "ok" and health.get("version") == "1.23.0", "Wrong cloud version")
     profile = client.get("/v1/profile").raise_for_status().json()
     require(profile.get("tenant", {}).get("tenant_id") == "kristina_affection", "Unexpected tenant")
     registered = (
@@ -96,7 +96,7 @@ def check_cloud(client, *, started):
         and profile.get("scene_clock") is True and profile.get("clock") == "wall"
         and profile.get("timezone") == "Europe/Stockholm"
     )
-    # Read an unused scope. No message, quota-consuming write or access to a real conversation.
+    # Use a random scope. No message, quota-consuming write or access to a real conversation.
     scope = "affection-check-" + uuid.uuid4().hex
     if started:
         require(registered, "Affection has not registered the memory-enabled profile with scene clocks and memory_routing")
@@ -112,6 +112,12 @@ def check_cloud(client, *, started):
             and memory.get("attention", {}).get("mode") == "idle", "Unexpected memory response")
     entry = client.post("/v1/memory/lookup/" + scope, json={"source_id": "release-check"}).raise_for_status().json()
     require(entry == {"source": None, "interpretations": [], "intentions": []}, "Unexpected memory lookup response")
+    if started:
+        # /delete_my_data depends on this route. Reading state above stored defaults for the
+        # random scope, so the first call also cleans up after this check.
+        client.delete("/v1/scope/" + scope).raise_for_status()
+        erased = client.delete("/v1/scope/" + scope).raise_for_status().json()
+        require(erased.get("erased") is False and erased.get("retained_shared") == [], "Unexpected erasure response")
     return registered
 
 
@@ -164,8 +170,8 @@ def verify_running(client, history):
             break
     history_as_service(history)
     run("systemctl", "is-active", "--quiet", "kristina-observatory.service")
-    print("Affection active, cloud 1.22.0, memory_neurons=true, memory_routing=true, scene_clock=true, home=Europe/Stockholm, "
-          "memory_refs.due_zone ready, private recall and lookup OK")
+    print("Affection active, cloud 1.23.0, memory_neurons=true, memory_routing=true, scene_clock=true, home=Europe/Stockholm, "
+          "memory_refs.due_zone ready, private recall, lookup and erasure OK")
     print("IANA Africa/Casablanca current offset", datetime.now(ZoneInfo("Africa/Casablanca")).strftime("%z"))
 
 
@@ -194,7 +200,7 @@ def switch(client, history, old, backup):
             *sorted(backup.glob("*.whl")))
         run(PYTHON, "-I", "-m", "pip", "check")
         require(version_matches(), "Wrong installed versions")
-        print("Companion dependencies verified: Core 1.22.0, SDK 0.6.1")
+        print("Companion dependencies verified: Core 1.23.0, SDK 0.6.1")
         run("systemctl", "start", SERVICE)
         verify_running(client, history)
     except BaseException:
@@ -255,7 +261,7 @@ def main():
         core = "kristina-brain-core @ git+https://github.com/donjonson-hash/kristina-brain-core.git@" + CORE
         sdk = "brainengine-sdk==0.6.1"
         require(core in pins and sdk in pins, "Mismatched Affection dependencies")
-        backup = Path(tempfile.mkdtemp(prefix=".affection-1.22-", dir=BOT.parent))
+        backup = Path(tempfile.mkdtemp(prefix=".affection-1.23-", dir=BOT.parent))
         print("Private rollback directory", backup)
         (backup / "revision").write_text(old + "\n")
         print("Preparing pinned Core and SDK wheels")
@@ -269,7 +275,7 @@ def main():
 
 def version_matches():
     return run(PYTHON, "-I", "-c", "from importlib.metadata import version; print(version('kristina-brain-core'), "
-               "version('brainengine-sdk'))") == "1.22.0 0.6.1"
+               "version('brainengine-sdk'))") == "1.23.0 0.6.1"
 
 
 if __name__ == "__main__":
