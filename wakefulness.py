@@ -25,6 +25,8 @@ from __future__ import annotations
 import os
 import random
 import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -86,10 +88,12 @@ class AlarmStore:
         with self._connect() as conn:
             conn.execute(_DDL)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=5.0)
-        conn.execute("PRAGMA busy_timeout = 5000")
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """One transaction. ``with conn`` alone would leave the file open."""
+        with closing(sqlite3.connect(self.path, timeout=5.0)) as conn, conn:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            yield conn
 
     def record(self, session_id: str, at: datetime, quote: str = "") -> None:
         """A new alarm restarts the follow-up clock."""

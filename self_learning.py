@@ -15,6 +15,7 @@ import logging
 import os
 import random
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -135,7 +136,7 @@ class SelfLearningAgent:
 
     def _init_db(self) -> None:
         try:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
                 if self.db_path != ":memory:":
                     conn.execute("PRAGMA journal_mode=WAL;")
                 conn.execute(
@@ -164,7 +165,7 @@ class SelfLearningAgent:
 
     def _load_cache(self) -> None:
         try:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
                 cursor = conn.execute(
                     "SELECT topic, content FROM knowledge ORDER BY learned_at DESC LIMIT 20"
                 )
@@ -175,7 +176,7 @@ class SelfLearningAgent:
 
     def _accumulate_reward_sync(self, scope_id: str, reward: float) -> None:
         now_iso = datetime.now(timezone.utc).isoformat()
-        with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+        with closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO synaptic_reward_ledger(scope_id, reward_sum, event_count, updated_at)
@@ -314,7 +315,7 @@ class SelfLearningAgent:
 
     async def _save_to_db(self, topic: str, data: Dict[str, Any]) -> None:
         def _write() -> None:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO knowledge (topic, content, learned_at, source)
@@ -363,7 +364,7 @@ class SelfLearningAgent:
 
     async def _claim_once(self, topic: str, timestamp: datetime) -> bool:
         def _write() -> bool:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
                 cursor = conn.execute(
                     "INSERT OR IGNORE INTO knowledge (topic, content, learned_at, source)"
                     " VALUES (?, ?, ?, ?)",

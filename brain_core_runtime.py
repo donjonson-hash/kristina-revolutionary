@@ -16,6 +16,7 @@ import sqlite3
 from identity_scope import SOMA_SCOPE
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, Optional, TypeVar
 
@@ -50,7 +51,7 @@ def enable_wal_on_path(db_path: Optional[str]) -> None:
     """Включает WAL и busy_timeout=5000 на файле БД состояния (безопасно для in-memory и None)."""
     if not db_path or str(db_path) == ":memory:":
         return
-    with sqlite3.connect(str(db_path), timeout=5.0) as conn:
+    with closing(sqlite3.connect(str(db_path), timeout=5.0)) as conn, conn:
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA busy_timeout=5000;")
@@ -257,7 +258,7 @@ async def maybe_run_nightly_rem_consolidation(
         # (scope_id, local_date). У проигравшего rowcount == 0 -> он выходит с None.
         # overwrite=True = явный пересчёт: INSERT OR REPLACE перезаписывает claim.
         op = "REPLACE" if overwrite else "IGNORE"
-        with sqlite3.connect(str(brain_db), timeout=5.0) as conn:
+        with closing(sqlite3.connect(str(brain_db), timeout=5.0)) as conn, conn:
             conn.execute("PRAGMA busy_timeout = 5000")
             ensure_nightly_rem_table(conn)
             cur = conn.execute(
@@ -293,7 +294,7 @@ async def maybe_run_nightly_rem_consolidation(
         # Откатываем незавершённый claim (dream_entry_id IS NULL), чтобы не блокировать
         # повторную попытку за эту ночь.
         def _rollback() -> None:
-            with sqlite3.connect(str(brain_db), timeout=5.0) as conn:
+            with closing(sqlite3.connect(str(brain_db), timeout=5.0)) as conn, conn:
                 conn.execute("PRAGMA busy_timeout = 5000")
                 ensure_nightly_rem_table(conn)
                 conn.execute(
@@ -311,7 +312,7 @@ async def maybe_run_nightly_rem_consolidation(
         raise
 
     def _finalize() -> None:
-        with sqlite3.connect(str(brain_db), timeout=5.0) as conn:
+        with closing(sqlite3.connect(str(brain_db), timeout=5.0)) as conn, conn:
             conn.execute("PRAGMA busy_timeout = 5000")
             ensure_nightly_rem_table(conn)
             conn.execute(
