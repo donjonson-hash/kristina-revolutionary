@@ -1,0 +1,26 @@
+[Unit]
+Description=Kristina Affection: delete release copies of conversations after 14 days
+
+[Service]
+Type=oneshot
+# affection_memory.py leaves /opt/.affection-* (chat history, previous venv) for rollback, owned
+# by root. Runs as root, so it calls find directly: the service user can write to the
+# application directory, and root must not execute a script from there.
+# 20160 min = 14 days since the release finished with the directory. find does not follow links.
+ExecStart=/usr/bin/find /opt -mindepth 1 -maxdepth 1 -type d -user root -name .affection-* -mmin +20160 -print -exec /usr/bin/rm -rf -- {} +
+Nice=10
+IOSchedulingClass=idle
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# Root without this could not empty directories that belong to the bot user.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+ReadWritePaths=/opt

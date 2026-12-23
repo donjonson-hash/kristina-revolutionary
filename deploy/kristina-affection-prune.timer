@@ -1,0 +1,11 @@
+[Unit]
+Description=Kristina Affection: daily cleanup of old release copies
+
+[Timer]
+# 02:00 UTC, после ночного бэкапа; пропущенный запуск догоняется
+OnCalendar=*-*-* 02:00:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
