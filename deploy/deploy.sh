@@ -145,6 +145,13 @@ systemctl daemon-reload
 systemctl enable --now kristina-pg-backup.timer
 systemctl --no-pager list-timers kristina-pg-backup.timer || true
 
+# --- 7c. Копии переписки Affection, оставленные выпусками для отката, живут 14 дней ---
+cp deploy/kristina-affection-prune.service deploy/kristina-affection-prune.timer /etc/systemd/system/
+chmod 644 /etc/systemd/system/kristina-affection-prune.service /etc/systemd/system/kristina-affection-prune.timer
+systemctl daemon-reload
+systemctl enable --now kristina-affection-prune.timer
+systemctl --no-pager list-timers kristina-affection-prune.timer || true
+
 # --- 8. systemd-сервис онлайн-обсерватории (brain-core-cloud) ---
 cp deploy/kristina-observatory.service /etc/systemd/system/
 chmod 644 /etc/systemd/system/kristina-observatory.service
