@@ -13,7 +13,7 @@ from deploy import affection_memory as release
 def test_recall_alone_is_not_proof_of_automatic_memory():
     def reply(request):
         if request.url.path == "/healthz":
-            return httpx.Response(200, json={"status": "ok", "version": "1.21.0"})
+            return httpx.Response(200, json={"status": "ok", "version": "1.22.0"})
         if request.url.path == "/v1/profile":
             return httpx.Response(200, json={
                 "tenant": {"tenant_id": "kristina_affection"},
@@ -81,7 +81,7 @@ def test_failed_verification_rolls_back_code_and_packages_but_preserves_new_mess
                 starts.append(((repo / "bot.py").read_text(), (venv / "packages").read_text()))
             return ""
         if args[0] == release.PYTHON:
-            return "1.21.0 0.6.1"
+            return "1.22.0 0.6.1"
         return original(*args, **kwargs)
 
     def fail_after_start(client, path):
