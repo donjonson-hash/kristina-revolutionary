@@ -34,6 +34,7 @@ import json
 import logging
 import os
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -307,7 +308,7 @@ class KristinaBrain:
         )
 
         def _write() -> None:
-            with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+            with closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
                 conn.execute("PRAGMA busy_timeout = 5000")
                 conn.execute(_SHADOW_DDL)
                 conn.execute(
@@ -322,7 +323,7 @@ class KristinaBrain:
             logger.warning("Brain shadow telemetry unavailable kind=%s error=%s", kind, type(exc).__name__)
 
     def _ensure_shadow_table(self) -> None:
-        with sqlite3.connect(self.db_path, timeout=5.0) as conn:
+        with closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
             conn.execute(_SHADOW_DDL)
 
 

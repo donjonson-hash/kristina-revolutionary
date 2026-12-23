@@ -12,6 +12,7 @@ import logging
 import os
 import sqlite3
 import time
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -80,7 +81,7 @@ def _sync_legacy_numeric_emotions(db_path: str, scope_id: str = "default") -> di
         return axes
 
     try:
-        with sqlite3.connect(db_path, timeout=3.0) as conn:
+        with closing(sqlite3.connect(db_path, timeout=3.0)) as conn, conn:
             conn.row_factory = sqlite3.Row
             tables = {
                 str(r[0])
