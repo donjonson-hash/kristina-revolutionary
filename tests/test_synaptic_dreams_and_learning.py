@@ -28,6 +28,13 @@ def test_canonical_writer_identity_across_all_modules():
 
 @pytest.mark.asyncio
 async def test_synaptic_self_learning_and_rem_dream_notebook(tmp_path):
+    """Ответ собеседника записан, но наградой не стал; сон идёт, сновидение формируется.
+
+    Основа проекта: его ответ не награда. Раньше этот тест передавал `reward=0.8` за тёплую
+    реплику, награда копилась в дневном леджере и ночью уходила в сон как `reward_signal`,
+    отчего синапсы росли. Теперь диалог награды не даёт, и без явно измеренного результата
+    задачи сон идёт с `reward_signal=0.0`.
+    """
     brain_db = str(tmp_path / "state.db")
     know_db = str(tmp_path / "knowledge.db")
     diary_db = str(tmp_path / "diary.db")
@@ -50,12 +57,13 @@ async def test_synaptic_self_learning_and_rem_dream_notebook(tmp_path):
         "default",
         reaction="curiosity",
         intensity=0.85,
-        reward=0.8,
         user_excerpt="У нас на Шри-Ланке шум прибоя прямо под окном.",
         location="Унаватуна, Шри-Ланка",
         sensory_cue="шум тёплого прибоя под окном",
     )
     assert "DA" in pulse["neurotransmitters"]
+    # Реплика собеседника записана как опыт, но награды за неё нет и леджер пуст.
+    assert learner._pop_daily_reward_sync("default") is None
 
     class DummyCore:
         db_path = brain_db
@@ -84,7 +92,9 @@ async def test_synaptic_self_learning_and_rem_dream_notebook(tmp_path):
         generate_fn=fake_generate,
     )
     assert res1 is not None
-    assert res1["consolidation"]["synapses_adjusted"]
+    # Награды не было — значит и синапсы не изменились, и это правильно.
+    assert not res1["consolidation"]["synapses_adjusted"]
+    assert res1["consolidation"]["synapse_deltas"] == {}
     assert res1["dream"] is not None
     assert "Мне снилось" in res1["dream"]["thought"]
     assert captured_prompts and BASE_IDENTITY in captured_prompts[0][1]
@@ -104,7 +114,12 @@ async def test_synaptic_self_learning_and_rem_dream_notebook(tmp_path):
 
 
 def test_reward_ledger_atomic_claim_gives_exactly_one_winner(tmp_path):
-    """Регрессия гонки _pop_daily_reward_sync: из 5 конкурентных pop ровно один получает награду."""
+    """Регрессия гонки _pop_daily_reward_sync: из 5 конкурентных pop ровно один получает награду.
+
+    Механизм леджера в боевом коде больше не вызывается: ответ человека наградой не является.
+    Тест сохранён, потому что защиту от гонки жалко терять, а сам механизм может понадобиться
+    снова — но только для явно измеренного результата задачи, не для оценки ответа человека.
+    """
     learner = SelfLearningAgent(db_path=str(tmp_path / "knowledge.db"), brain_db_path=str(tmp_path / "state.db"))
     for _ in range(4):
         learner._accumulate_reward_sync("u:r", 0.5)  # средняя награда дня = 0.5
@@ -139,7 +154,6 @@ async def test_rem_one_dream_per_night_force_respects_claim_and_overwrite_recomp
         scope,
         reaction="curiosity",
         intensity=0.9,
-        reward=0.7,
         user_excerpt="яркая сцена у воды",
         location="Унаватуна, Шри-Ланка",
         sensory_cue="шум прибоя",
@@ -181,3 +195,51 @@ async def test_rem_one_dream_per_night_force_respects_claim_and_overwrite_recomp
     ro = await maybe_run_nightly_rem_consolidation(mem, core, scope_id=scope, now=night_ts, overwrite=True, generate_fn=_gen)
     assert ro is not None
     assert len(CreativeDiary(mem).recent(limit=10)) == 2
+
+def test_a_reply_is_never_rewarded(tmp_path):
+    """Основа проекта: его ответ не награда, и тишина не награда тоже.
+
+    1. record_dialogue_feedback не принимает награду — параметра reward нет в сигнатуре;
+    2. разговор не пополняет дневной леджер наград;
+    3. ночная консолидация без явно измеренного результата задачи не меняет синапсы:
+       награда 0.0 нейтральна, а не подставленные раньше 0.25.
+    """
+    import inspect
+    assert "reward" not in inspect.signature(SelfLearningAgent.record_dialogue_feedback).parameters
+
+    learner = SelfLearningAgent(db_path=str(tmp_path / "knowledge.db"), brain_db_path=str(tmp_path / "state.db"))
+    learner._accumulate_reward_sync("unrelated", 0.5)  # чужой след не должен попасть в разговор
+
+    assert learner._pop_daily_reward_sync("default") is None, "разговор оставил награду в леджере"
+
+
+def test_consolidate_sleep_without_explicit_reward_is_neutral(tmp_path):
+    """Ночная консолидация без измеренного результата задачи нейтральна, а не положительна."""
+    import asyncio
+
+    async def check():
+        learner = SelfLearningAgent(db_path=str(tmp_path / "k3.db"), brain_db_path=str(tmp_path / "s3.db"))
+        report = await learner.consolidate_sleep(scope_id="u:neutral")
+        assert report.get("synapses_adjusted") == 0, "сон без награды изменил синапсы"
+        assert not report.get("synapse_deltas"), "сон без награды сдвинул веса"
+        # Сон при этом идёт: дрейф мод и семя сна на месте.
+        assert report.get("dream_seed") is not None
+        assert report.get("modes_drifted") is not None
+
+    asyncio.run(check())
+
+
+def test_consolidate_sleep_accepts_an_explicit_measured_outcome(tmp_path):
+    """Явно измеренный результат задачи по-прежнему может обучать — это не отменено."""
+    import asyncio
+
+    async def check():
+        learner = SelfLearningAgent(db_path=str(tmp_path / "k4.db"), brain_db_path=str(tmp_path / "s4.db"))
+        # Правило Хебба закрепляет след пригодности, поэтому сначала нужен дневной опыт.
+        await learner.record_dialogue_feedback(
+            "u:explicit", reaction="warmth", intensity=0.9, user_excerpt="тёплый разговор")
+        report = await learner.consolidate_sleep(scope_id="u:explicit", explicit_reward=0.5)
+        assert report.get("synapses_adjusted"), "явно измеренный результат задачи не обучил синапсы"
+        assert report.get("synapse_deltas"), "явная награда не сдвинула веса"
+
+    asyncio.run(check())

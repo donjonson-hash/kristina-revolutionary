@@ -175,6 +175,14 @@ class SelfLearningAgent:
             logger.error("Cache load error: %s", e)
 
     def _accumulate_reward_sync(self, scope_id: str, reward: float) -> None:
+        """Служебный метод леджера наград. В боевом коде НЕ вызывается.
+
+        Раньше сюда складывалась награда за ответ собеседника, а ночью она шла в сон как
+        `reward_signal`. Это отменено: ответ человека не награда. Метод оставлен, чтобы не
+        удалять работающую атомарную защиту от гонки и не терять её тест; из боевого кода он
+        больше не вызывается. Если он понадобится снова — только для явно измеренного
+        результата задачи, а не для оценки ответа человека.
+        """
         now_iso = datetime.now(timezone.utc).isoformat()
         with closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
             conn.execute(
@@ -191,6 +199,7 @@ class SelfLearningAgent:
             conn.commit()
 
     def _pop_daily_reward_sync(self, scope_id: str) -> Optional[float]:
+        """Служебный метод леджера наград. В боевом коде НЕ вызывается — см. _accumulate_reward_sync."""
         # Атомарный claim дневной награды: BEGIN IMMEDIATE сериализует read+reset в одну
         # write-транзакцию, поэтому из N конкурентных pop ровно один получает награду,
         # остальные видят event_count=0 и возвращают None. Раньше SELECT -> UPDATE шли
@@ -228,13 +237,17 @@ class SelfLearningAgent:
         *,
         reaction: str = "curiosity",
         intensity: float = 0.6,
-        reward: float = 0.0,
         user_excerpt: str = "",
         location: Optional[str] = None,
         sensory_cue: Optional[str] = None,
         event_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Не-LLM запись дневного опыта: спайки синапсов + след пригодности + якорь среды."""
+        """Не-LLM запись дневного опыта: спайки синапсов + след пригодности + якорь среды.
+
+        Ответ собеседника наградой НЕ является: метод его записывает, но не оценивает и не
+        копит из него награду. Основа проекта — молчание человека не наказание и не
+        свидетельство, его ответ не награда. См. docs/REWARD-CIRCUIT-AUDIT-20261231.md.
+        """
         base_stimuli = REACTION_STIMULI_MAP.get(reaction, REACTION_STIMULI_MAP["neutral"])
         scale = max(0.15, min(1.0, float(intensity)))
         stimuli = {k: round(v * scale, 4) for k, v in base_stimuli.items()}
@@ -264,8 +277,6 @@ class SelfLearningAgent:
         finally:
             await engine.shutdown()
 
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._accumulate_reward_sync, scope_id, reward)
         return pulse
 
     async def consolidate_sleep(
@@ -274,14 +285,16 @@ class SelfLearningAgent:
         *,
         explicit_reward: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Ночная консолидация: пластичность Хебба, дрейф baseline 12 мод и синтез DreamSeed."""
-        loop = asyncio.get_running_loop()
-        ledger_reward = await loop.run_in_executor(None, self._pop_daily_reward_sync, scope_id)
-        effective_reward = (
-            float(explicit_reward)
-            if explicit_reward is not None
-            else (ledger_reward if ledger_reward is not None else 0.25)
-        )
+        """Ночная консолидация: пластичность Хебба, дрейф baseline 12 мод и синтез DreamSeed.
+
+        `reward_signal` в сон идёт ТОЛЬКО если измерен явный результат задачи и он передан
+        сюда вызывающим. Иначе он равен 0.0 — нейтрально. Раньше здесь бралась средняя награда
+        из дневного леджера, а при пустом леджере подставлялось 0.25, и Кристине каждую ночь
+        ставилась положительная оценка независимо от того, было ли днём хоть что-нибудь.
+        Основа проекта: его ответ не награда, и тишина тоже не награда.
+        См. docs/REWARD-CIRCUIT-AUDIT-20261231.md.
+        """
+        effective_reward = float(explicit_reward) if explicit_reward is not None else 0.0
         effective_reward = max(-1.0, min(1.0, effective_reward))
 
         store = AsyncSQLiteStateStore(self.brain_db_path)
